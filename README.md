@@ -64,12 +64,13 @@ release when ESPConnect shows the ROM banner. If transfers stall or time out, pi
 baud-rate selector *before* connecting. Flashing may reset saved settings, including the MeshCore
 node identity (a new one is generated on next boot).
 
-## Not compatible with the Launcher app
+## Launcher (bmorcelli/Launcher): not working yet
 
-This firmware is about 2.1 MB; bmorcelli's Launcher gives each app a 1.5 MB slot, so installing it
-that way writes a truncated image and the screen stays black. Flash it over USB as above. Flashing
-replaces Launcher if it's installed. The `tools/copy_launcher_bin.py` build step still writes a
-Launcher-format image to `dist/`, but that image is not usable for the same reason.
+Installing this firmware through bmorcelli's Launcher has given a black screen so far, and the cause
+isn't known. It is not an app-size limit: Launcher sizes each app's partition to fit the binary it
+installs, so a ~2.1 MB firmware should fit. Until that's tracked down, flash over USB as above.
+Flashing replaces Launcher if it's installed. The `tools/copy_launcher_bin.py` build step still writes
+a Launcher-format image to `dist/`.
 
 ## Apps
 
