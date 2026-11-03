@@ -1360,16 +1360,15 @@ static const int   SUBGHZ_BAR_TOP = 26, SUBGHZ_BAR_BOTTOM = MAP_H - 46;   // bar
 static int   subghzBand = 0;
 static float subghzBinVal[SUBGHZ_BINS];
 static int   subghzBinIdx = 0;
-static bool  subghzReading = false;   // false = just retuned, settling a tick; true = ready to sample
 static lv_obj_t *subghzScr, *subghzHead, *subghzInfo, *subghzHint;
 static lv_obj_t *subghzPeakLabel, *subghzBandLabel;
-static lv_obj_t *subghzCursor;
-
-// Waterfall as a grid of plain colored rectangles (one per bin per time step) - same drawing path as
-// every other widget here. Row 0 is the newest sweep; each completed sweep shifts everything down.
-// Raw-pixel image/canvas approaches never drew on this build, which is why it's rectangles.
+// Waterfall: one colored rectangle per bin per time step. Row 0 is the newest sweep; each completed
+// sweep shifts everything down. It's ONE widget that draws all the rectangles itself (custom draw
+// callback) - 680 separate rectangle widgets froze the screen for ~9 seconds when it opened, because
+// LVGL's per-widget work grows faster than linearly with the widget count. Raw-pixel image/canvas
+// widgets never drew on this build, which is why it's rectangles at all.
 static const int   WF_ROWS = 20, WF_ROW_PX = 7, WF_COL_PX = 6;
-static lv_obj_t   *subghzCell[WF_ROWS][SUBGHZ_BINS];
+static lv_obj_t   *subghzGrid;
 static uint32_t    subghzCellCol[WF_ROWS][SUBGHZ_BINS];
 
 static void subghzInitRadio()
@@ -1409,32 +1408,47 @@ static uint32_t subghzColor(float v)
            (uint32_t)(ab + (int)((bb - ab) * t));
 }
 
-static void subghzSetCell(int r, int c, uint32_t col)
+// Draws every cell straight onto LVGL's layer - the one place the grid is actually painted.
+static void subghzGridDraw(lv_event_t *e)
 {
-    if (subghzCellCol[r][c] == col) return;
-    subghzCellCol[r][c] = col;
-    if (subghzCell[r][c]) lv_obj_set_style_bg_color(subghzCell[r][c], lv_color_hex(col), 0);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t box;
+    lv_obj_get_coords(subghzGrid, &box);
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.bg_opa = LV_OPA_COVER;
+    for (int r = 0; r < WF_ROWS; r++) {
+        for (int c = 0; c < SUBGHZ_BINS; c++) {
+            lv_area_t a;
+            a.x1 = box.x1 + c * WF_COL_PX;
+            a.y1 = box.y1 + r * WF_ROW_PX;
+            a.x2 = a.x1 + WF_COL_PX - 1;
+            a.y2 = a.y1 + WF_ROW_PX - 1;
+            dsc.bg_color = lv_color_hex(subghzCellCol[r][c]);
+            lv_draw_rect(layer, &dsc, &a);
+        }
+    }
 }
 
 static void subghzWfClear()
 {
     for (int r = 0; r < WF_ROWS; r++)
-        for (int c = 0; c < SUBGHZ_BINS; c++) subghzSetCell(r, c, C_BG);
+        for (int c = 0; c < SUBGHZ_BINS; c++) subghzCellCol[r][c] = C_BG;
+    if (subghzGrid) lv_obj_invalidate(subghzGrid);
 }
 
 // A full sweep just finished: age every row down one step, then the new sweep becomes row 0.
 static void subghzWfPushRow()
 {
-    for (int r = WF_ROWS - 1; r > 0; r--)
-        for (int c = 0; c < SUBGHZ_BINS; c++) subghzSetCell(r, c, subghzCellCol[r - 1][c]);
-    for (int c = 0; c < SUBGHZ_BINS; c++) subghzSetCell(0, c, subghzColor(subghzBinVal[c]));
+    memmove(&subghzCellCol[1][0], &subghzCellCol[0][0], sizeof(uint32_t) * SUBGHZ_BINS * (WF_ROWS - 1));
+    for (int c = 0; c < SUBGHZ_BINS; c++) subghzCellCol[0][c] = subghzColor(subghzBinVal[c]);
+    lv_obj_invalidate(subghzGrid);
 }
 
 static void subghzResetSweep()
 {
     for (int i = 0; i < SUBGHZ_BINS; i++) subghzBinVal[i] = SUBGHZ_RSSI_FLOOR;
     subghzBinIdx = 0;
-    subghzReading = false;
     subghzWfClear();
 }
 
@@ -1454,24 +1468,32 @@ static void subghzStep()
         subghzBinIdx = (subghzBinIdx + 1) % SUBGHZ_BINS;
         if (subghzBinIdx == 0) { subghzWfPushRow(); break; }
     }
-    lv_obj_set_x(subghzCursor, 10 + subghzBinIdx * WF_COL_PX);
 }
 
-static void subghzUpdateUi()
+// LVGL redraws a label (and everything under it) on every set_text, even for identical text, and a
+// redraw of this screen costs ~300 ms because of the 680 grid cells. So: the static text is set only
+// when the screen opens or the band changes, and the peak readout only when its text really changed.
+static void subghzUpdateUi(bool force)
 {
-    lv_label_set_text(subghzHead, "#" HEX_CYAN " SCANNING#");
-    lv_label_set_text(subghzInfo,
-        "#" HEX_DIM " MODE# ENERGY DETECT\n"
-        "#" HEX_DIM " NOT DECODED, NOT A#\n"
-        "#" HEX_DIM " TRANSMIT - LISTEN ONLY#");
-    lv_label_set_text(subghzHint, "B   SWITCH BAND");
-
-    const SubghzBand &bd = SUBGHZ_BANDS[subghzBand];
-    lv_label_set_text_fmt(subghzBandLabel, "#" HEX_DIM " %s#", bd.name);
+    if (force) {
+        lv_label_set_text(subghzHead, "#" HEX_CYAN " SCANNING#");
+        lv_label_set_text(subghzInfo,
+            "#" HEX_DIM " MODE# ENERGY DETECT\n"
+            "#" HEX_DIM " NOT DECODED, NOT A#\n"
+            "#" HEX_DIM " TRANSMIT - LISTEN ONLY#");
+        lv_label_set_text(subghzHint, "B   SWITCH BAND");
+        lv_label_set_text_fmt(subghzBandLabel, "#" HEX_DIM " %s#", SUBGHZ_BANDS[subghzBand].name);
+    }
 
     int peak = 0;
     for (int i = 1; i < SUBGHZ_BINS; i++) if (subghzBinVal[i] > subghzBinVal[peak]) peak = i;
-    lv_label_set_text_fmt(subghzPeakLabel, "#" HEX_GREEN " PEAK# %.2f MHZ   %.0f DBM", subghzBinFreq(peak), subghzBinVal[peak]);
+    char text[64];
+    snprintf(text, sizeof(text), "#" HEX_GREEN " PEAK# %.2f MHZ   %.0f DBM", subghzBinFreq(peak), subghzBinVal[peak]);
+    static char last[64];
+    if (force || strcmp(text, last) != 0) {
+        strcpy(last, text);
+        lv_label_set_text(subghzPeakLabel, text);
+    }
 }
 
 static void subghzBuildUi()
@@ -1511,14 +1533,13 @@ static void subghzBuildUi()
     lv_obj_set_style_text_font(subghzBandLabel, &lv_font_montserrat_12, 0);
     lv_obj_align(subghzBandLabel, LV_ALIGN_TOP_MID, 0, 6);
 
-    for (int r = 0; r < WF_ROWS; r++) {
-        for (int c = 0; c < SUBGHZ_BINS; c++) {
-            subghzCellCol[r][c] = C_BG;
-            subghzCell[r][c] = themeBar(panel, 10 + c * WF_COL_PX, SUBGHZ_BAR_TOP + r * WF_ROW_PX,
-                                        WF_COL_PX, WF_ROW_PX, C_BG, LV_OPA_COVER);
-        }
-    }
-    subghzCursor = themeBar(panel, 10, SUBGHZ_BAR_TOP - 6, 2, 4, C_TEXT, LV_OPA_COVER);   // marks the bin being read
+    subghzGrid = lv_obj_create(panel);
+    lv_obj_remove_style_all(subghzGrid);
+    lv_obj_set_size(subghzGrid, SUBGHZ_BINS * WF_COL_PX, WF_ROWS * WF_ROW_PX);
+    lv_obj_set_pos(subghzGrid, 10, SUBGHZ_BAR_TOP);
+    lv_obj_remove_flag(subghzGrid, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(subghzGrid, subghzGridDraw, LV_EVENT_DRAW_MAIN, nullptr);
+    subghzWfClear();
 
     subghzPeakLabel = lv_label_create(panel);
     lv_label_set_recolor(subghzPeakLabel, true);
@@ -1531,7 +1552,7 @@ static void subghzEnter()
     subghzInitRadio();
     subghzResetSweep();
     lv_screen_load(subghzScr);
-    subghzUpdateUi();
+    subghzUpdateUi(true);
 }
 
 static void subghzLeave()
@@ -1546,13 +1567,14 @@ static void subghzLoop(char c, int /*wheel*/, bool /*press*/)
     if (c == 'b' || c == 'B') {
         subghzBand = (subghzBand + 1) % SUBGHZ_BAND_COUNT;
         subghzResetSweep();
+        subghzUpdateUi(true);
     }
     subghzStep();
 
     static uint32_t lastUi = 0;
-    if (millis() - lastUi > 150) {
+    if (millis() - lastUi > 250) {
         lastUi = millis();
-        subghzUpdateUi();
+        subghzUpdateUi(false);
     }
 }
 
