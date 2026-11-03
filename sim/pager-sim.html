@@ -1,0 +1,453 @@
+<title>Pager Simulator</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout: a device bezel with the 480x222 LCD scaled up (stats left, map right), controls on the right (stacked on phones). */
+:root {
+  --bg: #eef0ee;
+  --panel: #fbfcfb;
+  --fg: #1c2420;
+  --muted: #5b675f;
+  --line: #d3d9d4;
+  --accent: #1f7a57;
+  --warn: #b4540a;
+  --bad: #b3261e;
+  --bezel: #222a26;
+  --bezel-edge: #3a443e;
+  --lcd: #000000;
+  --lcd-fg: #ffffff;
+  --font-ui: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font-lcd: "Montserrat", "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #131815; --panel: #1b221e; --fg: #e6ece8; --muted: #93a098; --line: #2c3731;
+    --accent: #4fc08f; --warn: #e59a52; --bad: #ff8a80; --bezel: #0b0e0c; --bezel-edge: #2a322d;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #131815; --panel: #1b221e; --fg: #e6ece8; --muted: #93a098; --line: #2c3731;
+  --accent: #4fc08f; --warn: #e59a52; --bad: #ff8a80; --bezel: #0b0e0c; --bezel-edge: #2a322d;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-ui);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px;
+}
+main { max-width: 1180px; margin: 0 auto; display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+.sub { color: var(--muted); font-size: 14px; margin: 0 0 16px; max-width: 62ch; }
+
+.device {
+  background: var(--bezel); border: 1px solid var(--bezel-edge); border-radius: 18px;
+  padding: 22px 22px 18px; display: grid; gap: 14px; justify-items: center;
+}
+.stage { width: 100%; display: flex; justify-content: center; }
+.lcd-box { position: relative; overflow: hidden; border-radius: 4px; background: var(--lcd); }
+.lcd {
+  position: absolute; inset: 0 auto auto 0; width: 480px; height: 222px; overflow: hidden;
+  background: #07050f; color: #d6f6ff; font-family: var(--font-lcd);
+  transform-origin: 0 0; font-synthesis: none;
+}
+/* Left column is 245 px wide; labels truncate with "..." like LV_LABEL_LONG_DOT. */
+.lcd .col { position: absolute; left: 5px; top: 4px; width: 245px; }
+.lcd .ln { display: block; width: 245px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lcd .head { font-size: 20px; line-height: 1.22; }
+.lcd .info { font-size: 16px; line-height: 1.3; margin-top: 10px; }
+.lcd .recent { position: absolute; left: 5px; bottom: 5px; width: 245px; font-size: 14px; line-height: 1.25; }
+.lcd .map { position: absolute; left: 254px; top: 0; width: 226px; height: 222px; background: #120b22; }
+.lcd .map canvas { display: block; }
+.lcd .badge { position: absolute; right: 4px; top: 4px; font-size: 12px; color: #00f0ff; background: rgba(7,5,15,.7); padding: 2px; line-height: 1.2; }
+.lcd i.bar { position: absolute; display: block; }
+.lcd img.bgleft { position: absolute; left: 0; top: 0; width: 249px; height: 222px; image-rendering: pixelated; }
+.lcd .menu { position: absolute; inset: 0; background: #07050f; }
+.lcd .menu .mtitle { position: absolute; left: 5px; top: 4px; font-size: 20px; line-height: 1.22; color: #00f0ff; }
+.lcd .menu .mrow { position: absolute; left: 5px; width: 237px; height: 28px; border: 1px solid transparent; display: flex; align-items: center; padding-left: 10px; font-size: 20px; color: #8f7fc7; }
+.lcd .menu .mrow.sel { background: rgba(255,42,109,.4); color: #d6f6ff; }
+.lcd .menu .mrow.sel::before { content: ""; position: absolute; left: -1px; top: -1px; width: 3px; height: 28px; background: #00f0ff; }
+.lcd .menu .mrow.empty { border-color: rgba(143,127,199,.3); font-size: 12px; opacity: .5; }
+.lcd .menu .mpanel { position: absolute; left: 254px; top: 0; width: 226px; height: 222px; background: #120b22; }
+.lcd .menu .mname { position: absolute; left: 10px; top: 10px; font-size: 24px; line-height: 1.2; color: #00f0ff; }
+.lcd .menu .mtag { position: absolute; left: 10px; top: 52px; font-size: 14px; color: #ff2a6d; }
+.lcd .menu .mdesc { position: absolute; left: 10px; top: 76px; width: 206px; font-size: 14px; line-height: 1.2; color: #d6f6ff; }
+.lcd .menu .mstatus { position: absolute; left: 10px; bottom: 28px; font-size: 14px; color: #d6f6ff; }
+.lcd .menu .mhint { position: absolute; left: 10px; bottom: 8px; font-size: 12px; color: #8f7fc7; }
+.lcd .c-cyan { color: #00f0ff; }
+.lcd .c-mag { color: #ff2a6d; }
+.lcd .c-yel { color: #fcee0a; }
+.lcd .c-green { color: #05ffa1; }
+.lcd .c-dim { color: #8f7fc7; }
+
+.keys { display: flex; gap: 10px; align-items: center; width: 100%; max-width: 480px; }
+.key {
+  flex: 1; font: 500 13px var(--font-mono); letter-spacing: .04em; text-transform: uppercase;
+  background: var(--bezel-edge); color: #cfd8d2; border: 1px solid #4a554e; border-radius: 6px; padding: 9px 10px; cursor: pointer;
+}
+.key:hover { background: #46514a; }
+.key:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hint { color: #93a098; font: 400 12px var(--font-mono); }
+
+.checks { margin-top: 16px; display: grid; gap: 8px; }
+.check { display: flex; gap: 10px; align-items: baseline; font-size: 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); min-width: 0; }
+.check b { font-family: var(--font-mono); font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; flex: none; }
+.check.ok b { color: var(--accent); }
+.check.warn b { color: var(--warn); }
+.check span { min-width: 0; overflow-wrap: anywhere; }
+
+aside { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 16px; }
+aside h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+button.opt {
+  font: 500 13px var(--font-ui); padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--fg); cursor: pointer;
+}
+button.opt[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) button.opt[aria-pressed="true"] { color: #08140e; } }
+:root[data-theme="dark"] button.opt[aria-pressed="true"] { color: #08140e; }
+label.f { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+label.f input[type=range] { width: 100%; accent-color: var(--accent); }
+.val { font-family: var(--font-mono); color: var(--fg); }
+.note { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 0; }
+</style>
+
+<main>
+  <section>
+    <h1>Pager Simulator</h1>
+    <p class="sub">Stats on the left, map on the right, at the Pager's 480 &times; 222 resolution. GPS, Wi-Fi and the map are made up; the map here is a preview of the real offline Denver tiles. Before a fix it sits on downtown Denver; flip GPS to "No fix" to see that state.</p>
+
+    <div class="device">
+      <div class="stage" id="stage">
+        <div class="lcd-box" id="box">
+          <div class="lcd" id="lcd">
+            <img class="bgleft" src="bg_left.png" alt="">
+            <div class="col">
+              <div class="head ln" id="head"></div>
+              <div class="info" id="info"></div>
+            </div>
+            <i class="bar" style="left:5px;top:31px;width:120px;height:2px;background:#00f0ff"></i>
+            <i class="bar" style="left:125px;top:31px;width:120px;height:1px;background:rgba(255,42,109,.5)"></i>
+            <div class="recent" id="recent"></div>
+            <i class="bar" style="left:249px;top:0;width:3px;height:222px;background:rgba(255,42,109,.3)"></i>
+            <i class="bar" style="left:250px;top:0;width:1px;height:222px;background:#ff2a6d"></i>
+            <i class="bar" style="left:250px;top:0;width:1px;height:24px;background:#00f0ff"></i>
+            <div class="map" id="map">
+              <canvas id="mapc" width="226" height="222"></canvas>
+              <div class="badge" id="badge">Z15</div>
+              <div class="badge" id="trkBadge" style="left:4px;right:auto;top:4px;color:#ff2a6d;display:none">TRACKER</div>
+            </div>
+            <div class="menu" id="menu">
+              <img class="bgleft" src="bg_left.png" alt="">
+              <div class="mtitle">MAIN MENU</div>
+              <i class="bar" style="left:5px;top:31px;width:120px;height:2px;background:#00f0ff"></i>
+              <i class="bar" style="left:125px;top:31px;width:120px;height:1px;background:rgba(255,42,109,.5)"></i>
+              <div class="mrow sel" style="top:40px">1&nbsp; WI-FI</div>
+              <div class="mrow" style="top:74px">2&nbsp; BLE &amp; MESH</div>
+              <div class="mrow" style="top:108px">3&nbsp; RADIO &amp; NFC</div>
+              <div class="mrow empty" style="top:142px">EMPTY SLOT</div>
+              <div class="mrow empty" style="top:176px">EMPTY SLOT</div>
+              <i class="bar" style="left:249px;top:0;width:3px;height:222px;background:rgba(255,42,109,.3)"></i>
+              <i class="bar" style="left:250px;top:0;width:1px;height:222px;background:#ff2a6d"></i>
+              <i class="bar" style="left:250px;top:0;width:1px;height:24px;background:#00f0ff"></i>
+              <div class="mpanel">
+                <div class="mname">WI-FI</div>
+                <i class="bar" style="left:10px;top:42px;width:60px;height:2px;background:#ff2a6d"></i>
+                <div class="mtag">WI-FI AUDIT TOOLS</div>
+                <div class="mdesc">Wardriving, rogue AP detection, channel analysis, network recon and PMKID / handshake capture.</div>
+                <div class="mstatus" id="mstatus"></div>
+                <div class="mhint">WHEEL SELECT&nbsp;&nbsp; PRESS OPEN</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="keys">
+        <button class="key" id="spaceKey" type="button">S &middot; stop</button>
+        <button class="key" id="meshKey" type="button">M &middot; mesh mode</button>
+        <span class="hint" id="scale"></span>
+      </div>
+    </div>
+
+    <div class="checks" id="checks" aria-live="polite"></div>
+  </section>
+
+  <aside>
+    <div>
+      <h2>GPS</h2>
+      <div class="row" role="group" aria-label="GPS state">
+        <button class="opt" type="button" data-gps="nofix" aria-pressed="false">No fix</button>
+        <button class="opt" type="button" data-gps="weak" aria-pressed="false">Weak</button>
+        <button class="opt" type="button" data-gps="fix" aria-pressed="true">Fix</button>
+      </div>
+    </div>
+    <div>
+      <h2>SD card</h2>
+      <div class="row" role="group" aria-label="SD card state">
+        <button class="opt" type="button" data-sd="ok" aria-pressed="true">Present</button>
+        <button class="opt" type="button" data-sd="none" aria-pressed="false">Missing</button>
+      </div>
+    </div>
+    <div>
+      <h2>Traffic</h2>
+      <label class="f" for="rate">New networks per scan: <span class="val" id="rateVal">3</span>
+        <input id="rate" type="range" min="0" max="12" value="3">
+      </label>
+    </div>
+    <div class="row">
+      <button class="opt" type="button" id="burst">Add 10 networks</button>
+      <button class="opt" type="button" id="reset">Reset session</button>
+    </div>
+    <p class="note">The sim opens on the main menu, showing the real device's 3 top-level categories (WI-FI, BLE &amp; MESH, RADIO &amp; NFC). Enter, 1 or a click jumps straight to the Wardrive screen (skipping the WI-FI category's own app list, which isn't mocked here); Backspace returns to this menu. Only Wardrive's screen is mocked — the other 8 apps render on the real device only. Keyboard: G starts and S stops the wardrive (Space toggles), M cycles the mesh mode (all, Meshtastic, MeshCore, off). Scroll over the screen to zoom the map, click it to reset. Colors are the firmware's cyberpunk palette; the device only has Montserrat, so type is unchanged. The map drifts while logging with a fix, to show the dot staying centered as the map scrolls.</p>
+  </aside>
+</main>
+
+<script>
+(function () {
+  // Mirrors the layout and strings in src/main.cpp.
+  var LCD_W = 480, LCD_H = 222, MAP_W = 226, MAP_H = 222;
+  var SSIDS = ["xfinitywifi", "ATT-7K2Q", "NETGEAR62", "Linksys00431", "TP-Link_A8F2", "HOME-4B19", "DIRECT-roku-3C1", "CenturyLink8821",
+               "Starbucks WiFi", "<hidden>", "eero-guest", "Pixel_9954", "MySpectrumWiFi5E-2G", "FBI Surveillance Van 4", "ORBI38", "Hilton Honors"];
+  var state = {
+    logging: true, gps: "fix", sd: true, rate: 3, hasLog: true, zoom: 15,
+    unique: 142, rows: 168,
+    recent: [entry("WF", "MySpectrumWiFi5E-2G", -71), entry("MT", "!1a2b3c4d", -97), entry("MC", "Hilltop-Rptr", -104, true), entry("WF", "xfinitywifi", -64)],
+    sats: 9, hdop: 1.1, meshMode: "ALL", mt: 7, mc: 4, rep: 2, ble: 11, trkUntil: 0
+  };
+  var aps = []; // dots on the map in world pixels
+
+  var headEl = document.getElementById("head");
+  var infoEl = document.getElementById("info");
+  var recentEl = document.getElementById("recent");
+  var lcd = document.getElementById("lcd");
+  var box = document.getElementById("box");
+  var checksEl = document.getElementById("checks");
+  var canvas = document.getElementById("mapc");
+  var ctx = canvas.getContext("2d");
+  // Camera in pixels of tiles_preview.png (3x3 zoom-15 tiles around the Civic Center, so 384,384 is downtown).
+  var camX = 384, camY = 384, dirX = 1.2, dirY = -0.4;
+  var mapImg = new Image();
+  mapImg.src = "tiles_preview.png";
+
+  function fixLabel() { return state.gps === "fix" ? "FIX" : state.gps === "weak" ? "WEAK" : "NO FIX"; }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  // One line of the recent list: colored network tag, optional repeater tag, name, signal.
+  function entry(kind, text, rssi, rpt) {
+    var col = kind === "WF" ? "c-cyan" : kind === "MT" ? "c-yel" : kind === "BLE" ? "c-cyan" : "c-mag";
+    var tag = rpt === "TRK" ? '<span class="c-mag">TRK</span> ' : rpt ? '<span class="c-green">RPT</span> ' : "";
+    return '<span class="' + col + '">' + kind + "</span> " + tag + esc(text) + "  " + rssi + " dB";
+  }
+
+  function render() {
+    var sats = state.gps === "nofix" ? 0 : state.gps === "weak" ? 3 : state.sats;
+    var hdop = state.gps === "nofix" ? 0 : state.gps === "weak" ? 8.4 : state.hdop;
+    var sd = !state.sd ? "NONE" : (state.hasLog ? "OK" : "WAIT");
+    var fixCol = state.gps === "fix" ? "c-green" : state.gps === "weak" ? "c-yel" : "c-mag";
+    headEl.innerHTML = '<span class="' + (state.logging ? "c-cyan" : "c-mag") + '">' + (state.logging ? "LOGGING" : "STOPPED") +
+      '</span>  <span class="' + fixCol + '">' + fixLabel() + "</span>";
+    function k(label) { return '<span class="c-dim">' + label + "</span>"; }
+    var lines = [
+      k("SATS") + " " + sats + "   " + k("HDOP") + " " + hdop.toFixed(1),
+      k("APS") + " " + state.unique + "   " + k("ROWS") + " " + state.rows,
+      k("MT") + " " + state.mt + "   " + k("MC") + " " + state.mc + "   " + k("RPT") + " " + state.rep + "   " + k("BLE") + " " + state.ble,
+      k("SD") + " " + sd + "   " + k("MESH") + " " + state.meshMode
+    ];
+    infoEl.innerHTML = lines.map(function (l) { return '<div class="ln">' + l + "</div>"; }).join("");
+    recentEl.innerHTML = state.recent.map(function (l) { return '<div class="ln">' + (l || "&nbsp;") + "</div>"; }).join("");
+    document.getElementById("spaceKey").textContent = state.logging ? "S · stop" : "G · start";
+    var km = 226 * 40075.0167 * Math.cos(39.74 * Math.PI / 180) / (256 * Math.pow(2, state.zoom)) / 1000;
+    document.getElementById("badge").textContent = "Z" + state.zoom + "  " + km.toFixed(1) + " KM";
+    document.getElementById("trkBadge").style.display = Date.now() < state.trkUntil ? "block" : "none";
+    document.getElementById("mstatus").innerHTML = '<span style="color:#8f7fc7">GPS</span> ' + fixLabel() + '&nbsp;&nbsp; <span style="color:#8f7fc7">SD</span> ' + (state.sd ? "OK" : "NONE");
+    measure();
+  }
+
+  // Lines wider than their 245 px column get "..." on the device; list them.
+  function measure() {
+    var cut = [];
+    [headEl].concat([].slice.call(infoEl.children), [].slice.call(recentEl.children)).forEach(function (el) {
+      if (el.scrollWidth > el.clientWidth + 1) cut.push(el.textContent.trim());
+    });
+    var colH = headEl.parentNode.getBoundingClientRect().height / currentScale + 5;
+    var recH = recentEl.getBoundingClientRect().height / currentScale + 5;
+    var html = "";
+    if (colH + recH > LCD_H) html += '<div class="check warn"><b>Overlap</b><span>Stats (' + Math.round(colH) + ' px) and recent list (' + Math.round(recH) + ' px) need ' + Math.round(colH + recH) + ' of ' + LCD_H + ' px.</span></div>';
+    if (cut.length) html += '<div class="check warn"><b>Truncated</b><span>' + cut.map(esc).join("; ") + ' &mdash; shown with "..." in the 245 px column.</span></div>';
+    if (!html) html = '<div class="check ok"><b>Fits</b><span>All lines fit in the 245 px stats column; the map panel is 226 &times; 222.</span></div>';
+    checksEl.innerHTML = html;
+  }
+
+  var currentScale = 1;
+  function fit() {
+    var avail = document.getElementById("stage").clientWidth;
+    currentScale = Math.max(0.5, Math.min(2, avail / LCD_W));
+    lcd.style.transform = "scale(" + currentScale + ")";
+    box.style.width = LCD_W * currentScale + "px";
+    box.style.height = LCD_H * currentScale + "px";
+    document.getElementById("scale").textContent = currentScale.toFixed(2) + "×";
+    measure();
+  }
+  window.addEventListener("resize", fit);
+
+  // Placeholder map: a street grid with a few major roads, a park and a diagonal avenue.
+  function drawMap() {
+    var w = MAP_W, h = MAP_H;
+    ctx.fillStyle = "#120b22"; ctx.fillRect(0, 0, w, h);
+    var ox = -(camX % 256), oy = -(camY % 256);
+    function sx(x) { return x - camX + w / 2; }
+    function sy(y) { return y - camY + h / 2; }
+    // park
+    ctx.fillStyle = "#1a1030"; ctx.fillRect(sx(5400), sy(3000), 140, 110);
+    // minor grid every 32 px, major every 128 px
+    ctx.lineWidth = 1;
+    var x0 = Math.floor((camX - w / 2) / 32) * 32, y0 = Math.floor((camY - h / 2) / 32) * 32;
+    for (var x = x0; x < camX + w / 2 + 32; x += 32) {
+      ctx.strokeStyle = (x % 128 === 0) ? "#4a2f78" : "#241a3d";
+      ctx.beginPath(); ctx.moveTo(sx(x) + .5, 0); ctx.lineTo(sx(x) + .5, h); ctx.stroke();
+    }
+    for (var y = y0; y < camY + h / 2 + 32; y += 32) {
+      ctx.strokeStyle = (y % 128 === 0) ? "#4a2f78" : "#241a3d";
+      ctx.beginPath(); ctx.moveTo(0, sy(y) + .5); ctx.lineTo(w, sy(y) + .5); ctx.stroke();
+    }
+    // diagonal avenue
+    ctx.strokeStyle = "#168a98"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sx(camX - 400), sy(camY + 400 - 90)); ctx.lineTo(sx(camX + 400), sy(camY - 400 - 90)); ctx.stroke();
+    // Zooming out shrinks the zoom-15 preview (an approximation of the real lower-zoom tiles).
+    var sc = Math.pow(2, state.zoom - 15);
+    if (mapImg.complete && mapImg.naturalWidth) ctx.drawImage(mapImg, Math.round(w / 2 - camX * sc), Math.round(h / 2 - camY * sc), 768 * sc, 768 * sc);
+    // AP dots
+    aps.forEach(function (a) {
+      var px = (a.x - camX) * sc + w / 2, py = (a.y - camY) * sc + h / 2;
+      if (px < -4 || px > w + 4 || py < -4 || py > h + 4) return;
+      ctx.fillStyle = a.c; ctx.fillRect(px - 1, py - 1, 3, 3);
+    });
+    // position
+    if (state.gps !== "nofix") {
+      ctx.strokeStyle = "rgba(0,240,255,.6)"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, state.gps === "weak" ? 26 : 10, 0, 6.2832); ctx.stroke();
+      ctx.fillStyle = "#ff2a6d"; ctx.beginPath(); ctx.arc(w / 2, h / 2, 4, 0, 6.2832); ctx.fill();
+      ctx.strokeStyle = "#00f0ff"; ctx.lineWidth = 2; ctx.stroke();
+    } else {
+      // No fix: the map stays on downtown Denver, no position dot, and a tag along the bottom.
+      ctx.fillStyle = "rgba(7,5,15,.8)"; ctx.fillRect(w / 2 - 74, h - 34, 148, 26);
+      ctx.fillStyle = "#ff2a6d"; ctx.font = "16px Montserrat, sans-serif"; ctx.textAlign = "center";
+      ctx.fillText("WAITING FOR GPS", w / 2, h - 15);
+    }
+  }
+  setInterval(function () {
+    if (state.logging && state.gps === "fix") {   // drive back and forth inside the preview image
+      camX += dirX; camY += dirY;
+      if (camX < 140 || camX > 628) dirX = -dirX;
+      if (camY < 140 || camY > 628) dirY = -dirY;
+    }
+    drawMap();
+  }, 100);
+
+  function newNetwork() {
+    var ssid = SSIDS[Math.floor(Math.random() * SSIDS.length)];
+    var rssi = -(40 + Math.floor(Math.random() * 50));
+    state.unique++; state.rows++;
+    state.recent.pop();
+    state.recent.unshift(entry("WF", ssid, rssi));
+    var strong = rssi > -60;
+    aps.push({ x: camX + (Math.random() - .5) * 110, y: camY + (Math.random() - .5) * 110, c: strong ? "#05ffa1" : rssi > -75 ? "#fcee0a" : "#ff2a6d" });
+    if (aps.length > 400) aps.shift();
+  }
+  function scan() {
+    if (!state.logging || state.gps !== "fix" || !state.sd) return;
+    state.hasLog = true;
+    var n = Math.round(state.rate * (0.6 + Math.random() * 0.8));
+    for (var i = 0; i < n; i++) newNetwork();
+    render();
+  }
+  setInterval(scan, 4000);
+  setInterval(function () {
+    state.sats = Math.max(6, Math.min(12, state.sats + (Math.random() < .5 ? -1 : 1)));
+    state.hdop = Math.max(0.8, Math.min(2.4, state.hdop + (Math.random() - .5) * .3));
+    render();
+  }, 1000);
+
+  function toggle() { state.logging = !state.logging; render(); }
+  // Main menu: Enter, 1 or a click opens Wardrive (stopped, like the device); Backspace comes back.
+  var menuEl = document.getElementById("menu");
+  function openApp() { menuEl.hidden = true; state.logging = false; render(); }
+  function openMenu() { menuEl.hidden = false; state.logging = false; render(); }
+  var MODES = ["ALL", "MT", "MC", "OFF"];
+  function cycleMesh() { state.meshMode = MODES[(MODES.indexOf(state.meshMode) + 1) % 4]; render(); }
+  var MESH = [["MT", "!1a2b3c4d"], ["MT", "!9f03e1b7"], ["MC", "Hilltop-Rptr", true], ["MC", "DenverNorth", true], ["MC", "Rusty"], ["MT", "!00c4a5e2"]];
+  setInterval(function () {
+    if (!state.logging || state.meshMode === "OFF") return;
+    var pool = MESH.filter(function (m) { return state.meshMode === "ALL" || m[0] === state.meshMode; });
+    var m = pool[Math.floor(Math.random() * pool.length)];
+    state.recent.pop(); state.recent.unshift(entry(m[0], m[1], -(85 + Math.floor(Math.random() * 30)), m[2]));
+    if (Math.random() < .25) { if (m[0] === "MT") state.mt++; else { state.mc++; if (m[2]) state.rep++; } }
+    render();
+  }, 6000);
+  // BLE: most seen devices are ordinary; a couple are flagged by the maker-ID heuristic as possible trackers.
+  var BLE = [["Pixel Buds", false], ["LE-Watch8", false], ["<unnamed>", false], ["AirTag", true], ["Galaxy SmartTag2", true], ["JBL Flip", false]];
+  setInterval(function () {
+    if (!state.logging) return;
+    var d = BLE[Math.floor(Math.random() * BLE.length)];
+    var rssi = -(50 + Math.floor(Math.random() * 45));
+    state.recent.pop(); state.recent.unshift(entry("BLE", d[0], rssi, d[1] ? "TRK" : false));
+    if (Math.random() < .4) {
+      state.ble++;
+      if (d[1]) { state.trkUntil = Date.now() + 15000; }
+    }
+    render();
+  }, 5000);
+  document.getElementById("spaceKey").addEventListener("click", toggle);
+  // Scroll wheel over the screen zooms (up = in), a click resets to zoom 15, like the Pager's wheel.
+  box.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    if (!menuEl.hidden) return;   // one app: nothing to scroll to yet
+    state.zoom = Math.max(12, Math.min(15, state.zoom + (e.deltaY < 0 ? 1 : -1)));
+    render(); drawMap();
+  }, { passive: false });
+  box.addEventListener("click", function () {
+    if (!menuEl.hidden) { openApp(); return; }
+    state.zoom = 15; render(); drawMap();
+  });
+  document.getElementById("meshKey").addEventListener("click", cycleMesh);
+  document.addEventListener("keydown", function (e) {
+    if (/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName)) return;
+    if (!menuEl.hidden) { if (e.key === "Enter" || e.key === "1") openApp(); return; }
+    if (e.key === "Backspace") { e.preventDefault(); openMenu(); return; }
+    if (e.code === "Space") { e.preventDefault(); toggle(); }
+    else if (e.key === "m" || e.key === "M") cycleMesh();
+    else if ((e.key === "g" || e.key === "G") && !state.logging) toggle();
+    else if ((e.key === "s" || e.key === "S") && state.logging) toggle();
+  });
+
+  function group(attr, apply) {
+    [].forEach.call(document.querySelectorAll("[" + attr + "]"), function (b) {
+      b.addEventListener("click", function () {
+        [].forEach.call(document.querySelectorAll("[" + attr + "]"), function (o) { o.setAttribute("aria-pressed", String(o === b)); });
+        apply(b.getAttribute(attr)); render();
+      });
+    });
+  }
+  group("data-gps", function (v) { state.gps = v; });
+  group("data-sd", function (v) { state.sd = v === "ok"; });
+  document.getElementById("rate").addEventListener("input", function (e) {
+    state.rate = +e.target.value; document.getElementById("rateVal").textContent = state.rate;
+  });
+  document.getElementById("burst").addEventListener("click", function () {
+    if (state.gps === "fix" && state.logging && state.sd) { for (var i = 0; i < 10; i++) newNetwork(); state.hasLog = true; render(); }
+  });
+  document.getElementById("reset").addEventListener("click", function () {
+    state.unique = 0; state.rows = 0; state.mt = 0; state.mc = 0; state.rep = 0; state.recent = ["", "", "", ""]; state.hasLog = false; aps = []; render();
+  });
+
+  for (var i = 0; i < 60; i++) { var a = { x: camX + (Math.random() - .5) * 220, y: camY + (Math.random() - .5) * 220 }; a.c = ["#05ffa1", "#fcee0a", "#ff2a6d"][Math.floor(Math.random() * 3)]; aps.push(a); }
+  var ready = function () { fit(); render(); drawMap(); };
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(ready);
+  ready();
+})();
+</script>

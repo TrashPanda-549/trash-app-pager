@@ -1,0 +1,18 @@
+# PlatformIO build output and downloaded libraries (rebuilt from platformio.ini)
+.pio/
+
+# Local logs and scratch
+*.log
+logs/
+serial*.log
+
+# Generated map tiles (~335 MB): rebuild with tools/make_tiles.py, copy to the SD card
+tiles/
+
+# Firmware binaries: attach to a GitHub Release instead of committing every rebuild
+dist/
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db

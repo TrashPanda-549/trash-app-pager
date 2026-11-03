@@ -1,0 +1,172 @@
+# wardrive-pager
+
+Passive Wi-Fi wardriving logger for the LILYGO T-LoRa-Pager (SX1262 build).
+Listens for beacons only, tags each network with the on-board GPS position, and
+writes WiGLE CSV v1.6 files to `/loot/wardrive/` on the SD card. Space pauses/resumes.
+
+## Build
+
+Run from PowerShell (the ESP-IDF tool installer fails under Git Bash):
+
+    python -m platformio run
+
+This also writes `dist/wardrive-pager.bin`, the app-only image for Launcher.
+
+## Install with Launcher (bmorcelli/Launcher)
+
+1. Copy `dist/wardrive-pager.bin` to the SD card (FAT32, MBR, 32 GB or smaller).
+2. Insert the card and boot the Pager into Launcher.
+3. Choose the SD install option, pick `wardrive-pager.bin`, and install.
+4. Insert the card before boot so the app can log. Logs go to `/loot/wardrive/` on the same card.
+
+To return to Launcher, press Sel/Enter on Launcher's start screen at power-up.
+Launcher's wiki has the details: https://github.com/bmorcelli/Launcher
+
+## Apps
+
+- **Wardrive** — Wi-Fi + BLE + Meshtastic/MeshCore logger with a live Denver map. See "Logs and upload" below.
+- **BLE Scan** — passive BLE scanner with a full-screen tracker alert (same heuristic and CSV as Wardrive's BLE logging, run on its own without Wi-Fi/mesh).
+- **Fox Hunt** — pick a Wi-Fi, BLE or mesh device from what's nearby (wheel to select, scrolls past 5;
+  press to lock on), then track it on a radar screen: a sweep spins continuously as a "still searching"
+  animation, and a blip's *distance* from center (not its angle) tracks signal strength, plus a dBm
+  readout, WARMER/COLDER trend, and a 24-sample history sparkline. The board has no antenna array, so
+  there's no real bearing — the blip always sits straight up; only how far out it is means anything.
+  Visual only for now, no beeper — the Pager has an I2S audio codec, but the pinned LilyGoLib version
+  (0.2.1) doesn't expose the higher-level tone API the newer library ships. Backspace (or press/G)
+  unlocks back to the pick list; Backspace again returns to the menu. Nothing is logged to SD.
+  A BLE device with no advertised name shows its maker instead of a bare MAC when recognized (a
+  small built-in list of common consumer brands - Apple, Samsung, Google, Tile, Garmin, etc.), or
+  its raw Bluetooth SIG company ID in hex when the maker isn't in that list; a device with no
+  manufacturer data at all still falls back to its MAC. The resolved name also shows once you've
+  locked on, in the "TRACKING" header, not just in the pick list.
+- **MC Chat** — a real MeshCore node, not just a listener: generates and persists a proper Ed25519
+  identity on first boot, advertises itself, and joins a shared channel (public by default) other
+  MeshCore nodes already use, so you can send and receive plain-text chat with people actually
+  nearby. Built on the official MeshCore library (vendored under `lib/MeshCoreLib`, MIT licensed).
+  Type on the keyboard, Enter sends, Backspace deletes (or exits once the message box is empty).
+  A checkmark next to the title turns green when the radio has heard any packet (not just chat -
+  any MeshCore traffic at all) in the last 5 seconds, gray otherwise - a quick "is anyone in range"
+  signal. Uses its own separate radio driver object on the same SX1262 - only one radio feature can
+  be active at a time, same as every other app here, and this one releases the radio back to
+  standby on exit. No DMs or contact list in this build, one channel only. **Transmits.**
+  Node name and the channel (name + base64 key together - changing the key is what actually
+  switches which channel you join; the name alone is just a label) are both set from Settings.
+- **Rogue AP** — scans continuously and flags two things: an SSID seen with mismatched security
+  (e.g. one BSSID open, another WPA2, under the same name — WPA/WPA2/WPA3 differences alone don't
+  count, that's normal for one AP's bands), and, if you put an optional `/loot/trusted_aps.csv`
+  on the SD card (one `SSID,BSSID` per line, no header), any of those SSIDs showing up on a BSSID
+  not in that list. With no trusted list, only the mismatch heuristic runs. Passive, nothing logged.
+- **Subghz View** — steps the SX1262 across 902-928 MHz (US ISM; press B to cycle to 433-435 MHz,
+  then to a 150-960 MHz wideband sweep) in 34 steps, reading instantaneous channel energy at each
+  one (no demodulation, nothing transmitted) and draws a scrolling waterfall: one column per bin,
+  newest sweep on the top row, 20 rows of history, color from dark (quiet) through cyan/green/yellow
+  to magenta (loud) - a signal that stays on shows up as a vertical streak. (Built as a grid of
+  plain rectangles; raw-pixel image/canvas widgets never drew on this build.) This is energy
+  detection, not a spectrum analyzer or a decoder — a bright cell means something's loud on that
+  frequency at that moment, not what it is. The wideband sweep spreads the same
+  34 bins across ~810 MHz instead of ~26 MHz, so resolution is much coarser (~24 MHz/bin), and the
+  board's antenna is matched for the two sub-GHz ISM bands, not this whole range — levels well
+  outside 902-928/433-435 read quieter than reality. Treat it as a rough "where's the activity"
+  overview, then switch to a narrow band to look closer. Nothing logged.
+- **Wifi Chans** — live per-channel view of 2.4 GHz channels 1-14: AP count (bar height/color),
+  strongest signal, and a security mix (open/WEP/WPA2/WPA3), rebuilt fresh every scan pass. Wheel
+  selects a channel for its own detail line. "Fewest APs" is a crowding count, not interference-aware
+  channel planning (adjacent channels overlap even when empty by this metric).
+- **NFC Inspect** — reads an ISO14443-A tag's UID and guesses its type from the SAK byte (MIFARE
+  Classic 1K/4K, Mini, Ultralight/NTAG, Type 4/DESFire-class); unrecognized SAKs show as "NFC-A
+  (unrecognized SAK)". Read-only - no writes, no sector reads, no key attempts. Built directly
+  against the low-level RFAL driver rather than LilyGoLib's higher-level NFC API, which needs a
+  newer library version than this project is pinned to.
+- **Net Recon** — joins a network and sends traffic (two apps do, this and Pmkid Cap below; every
+  other app only listens). Credentials come from `/loot/network.csv` on the SD card
+  (`SSID,PASSWORD`, one line, no header) - nothing is typed on the device or stored in the
+  firmware. G joins and starts an ICMP sweep of the joined network's /24 (bounded to that size
+  regardless of the actual subnet mask); wheel browses hosts found alive; press port-scans the
+  selected host against 16 common ports (21-8080) with a banner grab on whatever responds. S
+  disconnects. **Only point this at a network you own or are explicitly authorized to test.**
+- **Pmkid Cap** — pick a nearby AP (wheel + press), and it injects a single Open-System
+  Authentication + Association Request (a standard WPA2-PSK/CCMP RSN IE, covering the common case -
+  not TKIP-only or WPA3-SAE) to prompt the AP into starting its 4-way handshake, re-sending up to 6
+  times a few seconds apart. Every beacon and EAPOL frame seen from that BSSID is written to
+  `/loot/handshakes/pmkid-<date>-<time>.pcap`. Nothing is parsed, decrypted or cracked on the device -
+  take the pcap to a PC and run `hcxpcapngtool` (from hcxtools) to convert it to hashcat's `.22000`
+  format, then hashcat with a wordlist, the normal offline-audit workflow. **Only point this at an
+  AP you own or are explicitly authorized to test.**
+- **Settings** — its own menu category, 4 rows: **Brightness** (1-16, saved across reboots), **Screen
+  Timeout** (OFF/15S/30S/60S/2M/5M, saved across reboots - dims the backlight on idle, and swallows
+  the next input as a "wake" tap rather than also acting on it), **Wi-Fi**, and **MeshCore**. Wheel
+  selects a row; press enters "adjust" on Brightness/Timeout (wheel changes the value, press
+  confirms). Press Wi-Fi while disconnected to scan for nearby APs; wheel browses the results, press
+  picks one — an open network connects immediately, a secured one drops into a password field (typed
+  on the device's own keyboard, pre-filled if it matches a network you've connected to before).
+  Backspace cancels out of the scan/list/password steps one at a time. A successful connection is
+  saved to `/loot/network.csv` (the same file Net Recon reads), so it reconnects instantly next time
+  without rescanning — pressing Wi-Fi while already connected just disconnects. Unlike Net Recon,
+  this connection is *not* dropped when you leave the screen, so it stays available in the
+  background. Press MeshCore for a 3-item list — **Node Name**, **Channel Name** and **Channel Key**
+  (base64) — press any to edit it on the same keyboard-typed field; changing the key is what
+  actually switches which MeshCore channel MC Chat joins (the name is just a cosmetic label, and
+  must decode to exactly a 16 or 32-byte key or the edit is rejected). All three persist across
+  reboots and take effect immediately.
+
+## Menu and adding functions
+
+The Pager boots to a main menu of 4 categories — **Wi-Fi** (Wardrive, Rogue AP, Wifi Chans, Net
+Recon, Pmkid Cap), **BLE & Mesh** (BLE Scan, Fox Hunt, MC Chat), **Radio & NFC** (Subghz View, NFC Inspect),
+**Settings** (brightness, screen timeout, Wi-Fi). A category with only one app in it (Settings, for
+now) opens straight to that app instead of showing a pointless one-item list first. Unused rows in
+a list are just blank now — no "EMPTY SLOT" placeholder.
+Turn the wheel to select, press the wheel (or Enter, or the number key) to open a category, then
+again to open an app inside it. Backspace steps back one page at a time: out of an app, out of a
+category's app list, back to the top — never more than one level per press. Leaving Wardrive stops
+it and closes its files.
+
+To add a function: write four functions (`enter`, `leave`, `loop`, `back`, see `src/app.h`), add a
+row to the `APPS` table near the bottom of `src/main.cpp` (and to the `AppIdx` enum just above it,
+in the same order), then add that `AppIdx` to whichever `CAT_*` array in the `CATEGORIES` table fits
+it best — or start a new category by adding another entry there. `back()` lets an app with sub-pages
+step back one at a time on Backspace (return `true` while there's still a page to unwind, `false`
+once you're at the app's own top page, which hands control back to the menu); an app with only one
+page can just return `false` always. `src/theme.h` has the colors and helpers (`themeNewScreen`,
+`themeAddBgLeft`, `themeBar`, `themeDivider`, `themeRowList`) so new screens match.
+
+## Logs and upload
+
+Files on the SD card:
+
+- `/loot/wardrive/wardrive-<date>-<time>.csv`: Wi-Fi networks in WiGLE CSV 1.6 (pre-header line plus
+  14 columns). Upload it to wigle.net, or to wdgwars.pl (`POST /api/upload-csv`, header `X-API-Key`,
+  limit 40 MB).
+- `/loot/wardrive/ble-<date>-<time>.csv`: BLE advertisements, same WiGLE CSV 1.6 layout (`Type=BLE`,
+  `MfgrId` holds the Bluetooth SIG company ID in hex). Written by both the Wardrive app and the
+  standalone BLE Scan app.
+- `/loot/wardrive/mesh-<date>-<time>.csv`: Meshtastic and MeshCore packets. Custom layout, not WiGLE.
+- `/loot/handshakes/pmkid-<date>-<time>.pcap`: beacon/EAPOL captures from Pmkid Cap. See its entry
+  under Apps above.
+- `/loot/network.csv`, `/loot/trusted_aps.csv`: config files you create yourself (Net Recon's
+  credentials, Rogue AP's trusted-AP list) — these sit at the top of `/loot/`, not in a subfolder,
+  since they're input you write, not captured data.
+
+BLE devices from makers known for trackers (Apple Find My, Tile, Samsung SmartTag) are flagged by a
+manufacturer-ID heuristic, not a confirmed match — expect false positives and false negatives. Wardrive
+shows a `TRACKER` badge on the map panel for 15s after any flagged device is seen; the BLE Scan app
+(its own menu entry) gives a full-screen alert and a running count of flagged devices.
+
+Keys: G starts and S stops the wardrive (Space toggles). Stopping halts Wi-Fi scanning and mesh
+listening and closes the CSVs, so the card is safe to pull. M cycles mesh mode (ALL / MT / MC / OFF).
+E closes the open files and starts a new session (counters reset, the next fix opens new timestamped
+files). Files also roll over at 50,000 rows. The Pager boots stopped; press G to begin (START_ON_BOOT in main.cpp controls this).
+
+Scroll wheel: turn to zoom the map (clockwise = in, zoom 12 to 15), press to return to zoom 15.
+Map tiles live on the card as /tiles/<zoom>/<x>/<y>.raw, made by `python tools/make_tiles.py --zoom N`.
+Map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
+
+Check a file before uploading:
+
+    python tools/validate_wigle.py wardrive-20261102-140309.csv
+
+## Flash directly over USB
+
+    python -m platformio run -t upload
+
+If the upload fails, hold BOOT, press RESET, and retry. Note this replaces Launcher.
