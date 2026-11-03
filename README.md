@@ -24,15 +24,29 @@ Replace `COM18` with the Pager's port (Device Manager → Ports (COM & LPT)), or
 takes several minutes. If the upload can't connect, hold **BOOT**, tap **RESET**, release BOOT, and
 retry. To build without flashing, use `python -m platformio run`.
 
-## Install: flash a prebuilt firmware (no build tools)
+## Install: flash a prebuilt firmware from your browser (no build tools)
 
-If you were given a `firmware.factory.bin` (bootloader, partition table and app in one file):
+You need a `firmware.factory.bin` (bootloader, partition table and app in one file) from whoever
+shared this project (see this repo's Releases page). Then use
+[ESPConnect](https://thelastoutpostworkshop.github.io/ESPConnect/), a browser-based flasher:
 
-    python -m pip install esptool
-    python -m esptool --chip esp32s3 --port COM18 --baud 921600 write_flash 0x0 firmware.factory.bin
+1. Open ESPConnect in **Chrome, Edge or Brave** on a computer (other browsers can't talk to USB
+   serial devices). Close anything else using the Pager's serial port first (PlatformIO, a serial
+   monitor, `tools/screen_mirror.py`).
+2. Plug in the Pager and click **Connect**, then pick its serial port in the browser's popup.
+3. Open the **Flash Firmware** tab, choose `firmware.factory.bin`, and set the flash offset to
+   **0x0** (this file already includes the bootloader and partition table, so it goes at the very
+   start of flash).
+4. Optional but recommended if the Pager was running something else before (Launcher, another
+   firmware): tick the option to **erase the entire chip** first, so no leftover partitions or
+   settings interfere. Skip it if you want to keep saved settings.
+5. Start the flash and wait for it to finish, then unplug and replug the Pager (or use ESPConnect's
+   reset). It boots to the Trash App menu.
 
-This may reset saved settings, including the MeshCore node identity (a new one is generated on next
-boot).
+If it can't connect, hold **BOOT**, tap **RESET**, keep holding BOOT while you click Connect, and
+release when ESPConnect shows the ROM banner. If transfers stall or time out, pick **115200** in the
+baud-rate selector *before* connecting. Flashing may reset saved settings, including the MeshCore
+node identity (a new one is generated on next boot).
 
 ## Not compatible with the Launcher app
 
