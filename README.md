@@ -4,23 +4,42 @@ Passive Wi-Fi wardriving logger for the LILYGO T-LoRa-Pager (SX1262 build).
 Listens for beacons only, tags each network with the on-board GPS position, and
 writes WiGLE CSV v1.6 files to `/loot/wardrive/` on the SD card. Space pauses/resumes.
 
-## Build
+## What you need
 
-Run from PowerShell (the ESP-IDF tool installer fails under Git Bash):
+- A LILYGO T-LoRa-Pager (SX1262 build) and a USB-C data cable.
+- An SD card, FAT32, 32 GB or smaller, inserted before power-on. The app creates its own
+  `/loot/...` folders on it for logs, captures and settings files.
+- Windows with Python 3.9+. Run every command below from **PowerShell** (the ESP-IDF tool installer
+  fails under Git Bash).
 
-    python -m platformio run
+## Install: build from source and flash over USB
 
-This also writes `dist/wardrive-pager.bin`, the app-only image for Launcher.
+    python -m pip install platformio
+    git clone https://github.com/riverrat81/trash-app-pager.git
+    cd trash-app-pager
+    python -m platformio run -t upload --upload-port COM18
 
-## Install with Launcher (bmorcelli/Launcher)
+Replace `COM18` with the Pager's port (Device Manager → Ports (COM & LPT)), or leave the
+`--upload-port` option off to auto-detect. The first build downloads the toolchain and libraries and
+takes several minutes. If the upload can't connect, hold **BOOT**, tap **RESET**, release BOOT, and
+retry. To build without flashing, use `python -m platformio run`.
 
-1. Copy `dist/wardrive-pager.bin` to the SD card (FAT32, MBR, 32 GB or smaller).
-2. Insert the card and boot the Pager into Launcher.
-3. Choose the SD install option, pick `wardrive-pager.bin`, and install.
-4. Insert the card before boot so the app can log. Logs go to `/loot/wardrive/` on the same card.
+## Install: flash a prebuilt firmware (no build tools)
 
-To return to Launcher, press Sel/Enter on Launcher's start screen at power-up.
-Launcher's wiki has the details: https://github.com/bmorcelli/Launcher
+If you were given a `firmware.factory.bin` (bootloader, partition table and app in one file):
+
+    python -m pip install esptool
+    python -m esptool --chip esp32s3 --port COM18 --baud 921600 write_flash 0x0 firmware.factory.bin
+
+This may reset saved settings, including the MeshCore node identity (a new one is generated on next
+boot).
+
+## Not compatible with the Launcher app
+
+This firmware is about 2.1 MB; bmorcelli's Launcher gives each app a 1.5 MB slot, so installing it
+that way writes a truncated image and the screen stays black. Flash it over USB as above. Flashing
+replaces Launcher if it's installed. The `tools/copy_launcher_bin.py` build step still writes a
+Launcher-format image to `dist/`, but that image is not usable for the same reason.
 
 ## Apps
 
@@ -164,9 +183,3 @@ Map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
 Check a file before uploading:
 
     python tools/validate_wigle.py wardrive-20261102-140309.csv
-
-## Flash directly over USB
-
-    python -m platformio run -t upload
-
-If the upload fails, hold BOOT, press RESET, and retry. Note this replaces Launcher.
