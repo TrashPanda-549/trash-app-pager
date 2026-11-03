@@ -64,13 +64,17 @@ release when ESPConnect shows the ROM banner. If transfers stall or time out, pi
 baud-rate selector *before* connecting. Flashing may reset saved settings, including the MeshCore
 node identity (a new one is generated on next boot).
 
-## Launcher (bmorcelli/Launcher): not working yet
+## Install through bmorcelli's Launcher
 
-Installing this firmware through bmorcelli's Launcher has given a black screen so far, and the cause
-isn't known. It is not an app-size limit: Launcher sizes each app's partition to fit the binary it
-installs, so a ~2.1 MB firmware should fit. Until that's tracked down, flash over USB as above.
-Flashing replaces Launcher if it's installed. The `tools/copy_launcher_bin.py` build step still writes
-a Launcher-format image to `dist/`.
+If the Pager already runs [Launcher](https://github.com/bmorcelli/Launcher), you can install from the
+SD card instead of flashing over USB. Use the **full image** (`firmware.factory.bin`, the file attached
+to this repo's release): copy it to the SD card, then in Launcher pick the SD install option and
+choose it. Tested with Launcher 2.9.1 on a T-LoRa-Pager. Launcher reads the partition table inside the
+full image and creates a 3 MB slot for the app, so the app's ~2.2 MB size is not a problem.
+
+Don't use the app-only `dist/wardrive-pager.bin` that the build step writes: it has no partition
+table, and an install from it showed a black screen earlier (I haven't re-tested that file, so treat
+it as unreliable). Flashing over USB replaces Launcher.
 
 ## Apps
 
