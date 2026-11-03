@@ -4,6 +4,22 @@ Passive Wi-Fi wardriving logger for the LILYGO T-LoRa-Pager (SX1262 build).
 Listens for beacons only, tags each network with the on-board GPS position, and
 writes WiGLE CSV v1.6 files to `/loot/wardrive/` on the SD card. Space pauses/resumes.
 
+## Screenshots
+
+Captured straight from the device's screen (480x222, shown at 2x).
+
+<img src="docs/screenshots/01-main-menu.png" width="480" alt="Main menu"> <img src="docs/screenshots/08-settings.png" width="480" alt="Settings">
+
+*Main menu (four categories) and Settings.*
+
+<img src="docs/screenshots/06-subghz-waterfall.png" width="480" alt="Subghz waterfall"> <img src="docs/screenshots/03-wifi-channels.png" width="480" alt="Wifi Chans">
+
+*Subghz View's scrolling waterfall (150-960 MHz wideband) and the 2.4 GHz channel analyzer.*
+
+<img src="docs/screenshots/07-nfc-inspect.png" width="480" alt="NFC Inspect">
+
+*NFC Inspect, waiting for a tag.*
+
 ## What you need
 
 - A LILYGO T-LoRa-Pager (SX1262 build) and a USB-C data cable.
