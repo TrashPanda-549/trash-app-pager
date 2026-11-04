@@ -179,6 +179,15 @@ static void testMcUtil()
     CHECK(mcStartTime(1715770351u, 1790000000u) == 1790000001u);
     CHECK(mcStartTime(1800000000u, 1790000000u) == 1800000000u);
     CHECK(mcStartTime(1790000000u, 1790000000u) == 1790000001u);
+
+    // never below the 2025 floor: earlier builds stamped adverts from a 2024 base, and anything newer must beat them
+    CHECK(mcClockBase(1715770351u) == MC_CLOCK_FLOOR);
+    CHECK(mcClockBase(0) == MC_CLOCK_FLOOR);
+    CHECK(mcClockBase(MC_CLOCK_FLOOR) == MC_CLOCK_FLOOR);
+    CHECK(mcClockBase(1800000000u) == 1800000000u);
+    CHECK(mcStartTime(mcClockBase(1715770351u), 0) == MC_CLOCK_FLOOR);
+    CHECK(mcStartTime(mcClockBase(1715770351u), MC_CLOCK_FLOOR + 500) == MC_CLOCK_FLOOR + 501);
+    CHECK(MC_CLOCK_FLOOR > 1715770351u + 200u * 86400u);   // above the old base plus 200 days of uptime
 }
 
 int main()

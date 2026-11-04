@@ -44,6 +44,11 @@ static inline void mcClip(const char *in, char *out, size_t maxChars)
 // Fixed-point "lat/lon * 1e6" to degrees, for display.
 static inline double mcDegrees(int32_t micro) { return micro / 1000000.0; }
 
+// The node clock never starts below this (2025-01-01). Earlier builds sent adverts stamped from a 2024 base plus
+// uptime, so any later advert must be stamped above all of those or other nodes drop it as a replay.
+static const uint32_t MC_CLOCK_FLOOR = 1735689600u;
+static inline uint32_t mcClockBase(uint32_t volatileNow) { return volatileNow < MC_CLOCK_FLOOR ? MC_CLOCK_FLOOR : volatileNow; }
+
 // Saved-time rule for the node clock: never start below the last time we used, so adverts always carry a
 // newer timestamp than the ones other nodes stored from us before a reboot.
 static inline uint32_t mcStartTime(uint32_t volatileNow, uint32_t savedLast)

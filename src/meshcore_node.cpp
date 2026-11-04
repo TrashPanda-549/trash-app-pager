@@ -85,6 +85,7 @@ public:
     volatile bool newDm = false;
     char          dmFrom[32];
     bool          contactsDirty = false;
+    uint32_t      rxAdvert = 0, rxDm = 0, rxGroup = 0, rxOther = 0;   // packets heard, by type
 
     McMesh(mesh::Radio &radio, StdRNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables)
         : BaseChatMesh(radio, *new ArduinoMillis(), rng, rtc, *new StaticPoolPacketManager(8), tables) {
@@ -253,6 +254,17 @@ public:
     }
 
 protected:
+    // Count every packet by type before the library handles it (a DM we can't decrypt still shows up here).
+    mesh::DispatcherAction onRecvPacket(mesh::Packet *pkt) override {
+        switch (pkt->getPayloadType()) {
+        case PAYLOAD_TYPE_ADVERT:  rxAdvert++; break;
+        case PAYLOAD_TYPE_TXT_MSG: rxDm++;     break;
+        case PAYLOAD_TYPE_GRP_TXT: rxGroup++;  break;
+        default:                   rxOther++;  break;
+        }
+        return BaseChatMesh::onRecvPacket(pkt);
+    }
+
     float    getAirtimeBudgetFactor() const override { return 1.0f; }
     int      calcRxDelay(float, uint32_t) const override { return 0; }
     // A handheld chat node doesn't relay other people's packets: that's a repeater's job, and doing it
@@ -386,7 +398,7 @@ void mcnBegin()
     // Never start the node clock below the last time it used: other nodes drop an advert that isn't newer
     // than the last one they stored from us, and a clock that restarts low after each reboot would make
     // them ignore us.
-    mcClock.setCurrentTime(mcStartTime(mcClock.getCurrentTime(), mcPrefs.getUInt("lastt", 0)));
+    mcClock.setCurrentTime(mcStartTime(mcClockBase(mcClock.getCurrentTime()), mcPrefs.getUInt("lastt", 0)));
 
     // Only the 64-byte private key needs to be persisted - LocalIdentity::readFrom() re-derives
     // the public key from it (Ed25519), so there's no separate pub_key to keep in sync.
@@ -608,6 +620,14 @@ bool mcnPollDm(char *fromName, size_t n)
     strncpy(fromName, mcMesh->dmFrom, n - 1);
     fromName[n - 1] = 0;
     return true;
+}
+
+void mcnRxCounts(uint32_t &adverts, uint32_t &directMsgs, uint32_t &channel, uint32_t &other)
+{
+    adverts = mcMesh ? mcMesh->rxAdvert : 0;
+    directMsgs = mcMesh ? mcMesh->rxDm : 0;
+    channel = mcMesh ? mcMesh->rxGroup : 0;
+    other = mcMesh ? mcMesh->rxOther : 0;
 }
 
 void mcnSetClock(uint32_t epochSeconds)

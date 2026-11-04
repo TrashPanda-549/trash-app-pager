@@ -70,6 +70,9 @@ int         mcnUnreadTotal();
 void        mcnMarkRead(int slot);
 bool        mcnPollDm(char *fromName, size_t n);           // true once per incoming DM, for a notification
 
+// ---- what the radio has heard, by packet type (for diagnosing why a node or DM isn't showing up) ----
+void        mcnRxCounts(uint32_t &adverts, uint32_t &directMsgs, uint32_t &channel, uint32_t &other);
+
 // ---- clock ----
 // Sets the node clock from a trusted time (GPS or NTP). Adverts and messages carry this time; other nodes
 // reject an advert that isn't newer than the last they saw from us, so it must never run backwards across reboots.

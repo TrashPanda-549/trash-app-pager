@@ -3652,8 +3652,8 @@ static void mcUpdateUi()
         }
         if (mcListN == 0) {
             lv_label_set_text(mcDetail, nodes
-                ? "#" HEX_YEL " NO NODES YET#\n\nNodes show up here when they\nadvertise. Yours goes out on\nopen and every 30 minutes;\nuse the ME tab to send one\nnow."
-                : "#" HEX_YEL " NO CONVERSATIONS#\n\nOpen a node in NODES and press\nto start a direct message.");
+                ? "#" HEX_YEL " NO NODES YET#\n\nA node shows up here once it advertises. Ask the other device to send an advert (flood) while you are close. Yours goes out when you open this app and every 30 minutes; the ME tab sends one now."
+                : "#" HEX_YEL " NO CONVERSATIONS#\n\nOpen a node in NODES and press to start a direct message.");
         } else {
             McNodeInfo ni;
             if (mcnNodeInfo(mcList[mcSel], ni)) {
@@ -3687,12 +3687,14 @@ static void mcUpdateUi()
         if (ago >= 0) mcAgeText(ago, last, sizeof(last)); else snprintf(last, sizeof(last), "never");
         if (in >= 0) { char t[12]; mcAgeText(in, t, sizeof(t)); snprintf(nxt, sizeof(nxt), "in %s", t); } else snprintf(nxt, sizeof(nxt), "-");
         int known = mcnNodeList(mcList, 40);
+        uint32_t rxA, rxD, rxG, rxO;
+        mcnRxCounts(rxA, rxD, rxG, rxO);
         lv_label_set_text_fmt(mcLog,
             "#" HEX_DIM " NAME# %s\n#" HEX_DIM " ID# %s\n#" HEX_DIM " CHANNEL# %s\n#" HEX_DIM " RELAY# off (not a repeater)\n"
-            "#" HEX_DIM " NODES# %d / %d known\n#" HEX_DIM " LAST ADVERT# %s ago\n#" HEX_DIM " NEXT AUTO# %s",
-            mcnNodeName(), idHex, mcnChannelName(), known, mcnContactsMax(), last, nxt);
+            "#" HEX_DIM " NODES# %d / %d known\n#" HEX_DIM " LAST ADVERT# %s ago\n#" HEX_DIM " NEXT AUTO# %s\n#" HEX_DIM " HEARD# adv %u  dm %u  chan %u",
+            mcnNodeName(), idHex, mcnChannelName(), known, mcnContactsMax(), last, nxt, (unsigned)rxA, (unsigned)rxD, (unsigned)rxG);
         lv_label_set_text(mcDetail,
-            "#" HEX_GREEN " PRESS TO ADVERTISE NOW#\n\nAn advert tells nearby nodes\nyour name so they can find you\nand message you. One goes out\nwhen you open this app and\nevery 30 minutes while it is\nopen.\n\nYour position is not shared.");
+            "#" HEX_GREEN " PRESS TO ADVERTISE NOW#\n\nAn advert tells nearby nodes your name and key so they can find and message you. One goes out when you open this app and every 30 minutes while it is open.\n\nYour position is not shared.");
     }
 
     // Hint line (a notification takes it over for a few seconds).
