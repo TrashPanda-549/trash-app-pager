@@ -5,6 +5,7 @@
 #include "../src/wdcore_parse.h"
 #include "../src/wigle_auth.h"
 #include "../src/hexutil.h"
+#include "../src/theme_remap.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -118,12 +119,38 @@ static void testHex()
     CHECK(hexEncode(nullptr, 0).empty());
 }
 
+
+static void testRemap()
+{
+    const char *from[3] = {"00f0ff", "ff2a6d", "05ffa1"};
+    const char *to[3]   = {"ffb000", "ff6a00", "a6ff3d"};
+    auto R = [&](const char *t) { return themeRemapText(t, from, to, 3); };
+
+    CHECK(R("#00f0ff HELLO#") == "#ffb000 HELLO#");
+    CHECK(R("#ff2a6d A# and #05ffa1 B#") == "#ff6a00 A# and #a6ff3d B#");
+    CHECK(R("#00F0FF Upper#") == "#ffb000 Upper#");                 // hex digits are case-insensitive
+    CHECK(R("plain text") == "plain text");
+    CHECK(R("") == "");
+    CHECK(R("#") == "#");
+    CHECK(R("ab#c") == "ab#c");
+    CHECK(R("#123456 other colour#") == "#123456 other colour#");   // not in the table: untouched
+    CHECK(R("#00f0ff") == "#00f0ff");                               // no trailing space: not a marker
+    CHECK(R("#00f0ffX not marker#") == "#00f0ffX not marker#");
+    CHECK(R("100# done") == "100# done");
+    CHECK(R("#00f0ff #ff2a6d x##") == "#ffb000 #ff6a00 x##");       // adjacent markers
+    CHECK(R("A #00f0ff x# B #00f0ff y#") == "A #ffb000 x# B #ffb000 y#");
+    // text length is preserved (markers are the same width before and after)
+    std::string in = "#00f0ff GPS# #ff2a6d NO FIX# 12345";
+    CHECK(R(in.c_str()).size() == in.size());
+}
+
 int main()
 {
     testParse();
     testSplit();
     testAuth();
     testHex();
+    testRemap();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

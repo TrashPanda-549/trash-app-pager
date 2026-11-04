@@ -1,5 +1,6 @@
 #include "menu.h"
 #include "theme.h"
+#include "theme_hook.h"   // label text carries default-palette colours; the hook maps them to the active theme
 #include <WiFi.h>
 
 #ifndef APP_VERSION

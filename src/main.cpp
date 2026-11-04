@@ -32,6 +32,8 @@
 #include "wigle_auth.h"
 #include <vector>
 
+#include "theme_hook.h"   // routes lv_label_set_text* through the theme (must come after lvgl.h)
+
 #ifndef APP_VERSION
 #define APP_VERSION "dev"
 #endif
@@ -1201,7 +1203,7 @@ static int foxRssiPct(int rssi)
 static uint32_t foxRssiColor(int rssi)
 {
     int pct = foxRssiPct(rssi);
-    return pct < 33 ? C_MAG : (pct < 66 ? 0xfcee0a /* HEX_YEL */ : C_GREEN);
+    return pct < 33 ? C_MAG : (pct < 66 ? C_YEL : C_GREEN);
 }
 
 static void foxLock(int idx)
@@ -2851,7 +2853,10 @@ static void rogueLoop(char /*c*/, int wheel, bool /*press*/)
 // ---------- Settings app ----------
 
 static lv_obj_t *setScr, *setHead, *setHint;
-static const int SET_ROWS = 5;
+static const int SET_ROWS = 5;     // rows on screen
+static const int SET_TOTAL = 6;    // rows in the list; the window scrolls when you go past the fifth
+static int       setTop = 0;       // first row shown
+static uint32_t  restartAtMs = 0;  // set when a theme change needs a reboot to apply
 static lv_obj_t *setRowBox[SET_ROWS], *setRowBar[SET_ROWS], *setRowText[SET_ROWS];
 static lv_obj_t *setDetail;
 
@@ -3140,7 +3145,7 @@ static void settingsUpdateUi()
     lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
     setHeadText("#" HEX_CYAN " SETTINGS#");
 
-    char row0[32], row1[32], row2[40], row3[32], row4[40];
+    char row0[32], row1[32], row2[40], row3[32], row4[40], row5[40];
     snprintf(row0, sizeof(row0), "BRIGHTNESS  %u/%u", settingsBrightness, (unsigned)DEVICE_MAX_BRIGHTNESS_LEVEL);
     snprintf(row1, sizeof(row1), "SCREEN TIMEOUT  %s", SETTINGS_TIMEOUT_LABEL[settingsTimeoutIdx]);
     if (WiFi.status() == WL_CONNECTED) snprintf(row2, sizeof(row2), "WI-FI  %s", WiFi.SSID().c_str());
@@ -3148,12 +3153,14 @@ static void settingsUpdateUi()
     else snprintf(row2, sizeof(row2), "WI-FI  OFF");
     snprintf(row3, sizeof(row3), "MESHCORE  %s", mcnChannelName());
     snprintf(row4, sizeof(row4), "UPLOAD KEYS  %d/3 SET", (int)wdupKeySet(0) + (int)wdupKeySet(1) + (int)wdupKeySet(2));
-    const char *labels[SET_ROWS] = {row0, row1, row2, row3, row4};
+    snprintf(row5, sizeof(row5), "THEME  %s", themeName(themeIndex()));
+    const char *labels[SET_TOTAL] = {row0, row1, row2, row3, row4, row5};
 
     for (int r = 0; r < SET_ROWS; r++) {
-        bool sel = r == setRow;
+        int idx = setTop + r;
+        bool sel = idx == setRow;
         uint32_t col = sel && setAdjusting ? C_GREEN : (sel ? C_TEXT : C_DIM);
-        lv_label_set_text_fmt(setRowText[r], "#%06X %s#", col, labels[r]);
+        lv_label_set_text_fmt(setRowText[r], "#%06X %s#", col, labels[idx]);
         lv_obj_set_style_bg_opa(setRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_color(setRowBox[r], lv_color_hex(sel && setAdjusting ? C_GREEN : C_DIM), 0);
@@ -3171,6 +3178,8 @@ static void settingsUpdateUi()
         }
     } else if (setRow == 3) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nNode name and the channel\nthis device joins on MeshCore\nChat (see the MC Chat app).");
+    } else if (setRow == 5) {
+        lv_label_set_text_fmt(setDetail, "#" HEX_DIM " PRESS FOR THE NEXT THEME#\n\nNow: %s\n\nThe Pager restarts to apply\na theme. %d themes:\nSYNTHWAVE, MATRIX, AMBER,\nICE, CONTRAST.", themeName(themeIndex()), themeCount());
     } else if (setRow == 4) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nThe WiGLE name and token and\nthe WDGWars key that WD UPLOAD\nuses. Type them here instead\nof using SD text files.");
     } else {
@@ -3236,6 +3245,7 @@ static void settingsBuildUi()
 static void settingsEnter()
 {
     setRow = 0;
+    setTop = 0;
     setAdjusting = false;
     setWifiPhase = SWF_IDLE;
     setMeshPhase = SMC_IDLE;
@@ -3410,7 +3420,11 @@ static void settingsLoop(char c, int wheel, bool press)
             settingsSave();
         }
     } else {
-        if (wheel) setRow = ((setRow + wheel) % SET_ROWS + SET_ROWS) % SET_ROWS;
+        if (wheel) {
+            setRow = ((setRow + wheel) % SET_TOTAL + SET_TOTAL) % SET_TOTAL;
+            if (setRow < setTop) setTop = setRow;
+            if (setRow >= setTop + SET_ROWS) setTop = setRow - SET_ROWS + 1;
+        }
         if (activate) {
             if (setRow == 2) {
                 if (WiFi.status() == WL_CONNECTED) {
@@ -3428,11 +3442,21 @@ static void settingsLoop(char c, int wheel, bool press)
             } else if (setRow == 4) {
                 setKeySel = 0;
                 setKeyPhase = SUK_LIST;
+            } else if (setRow == 5) {
+                int next = (themeIndex() + 1) % themeCount();
+                themeSave(next);
+                if (sdOk) settingsBackupNow();
+                char m[48];
+                snprintf(m, sizeof(m), "#" HEX_GREEN " %s - RESTARTING#", themeName(next));
+                toast(m);
+                restartAtMs = millis() + 1200;   // let the toast show, then reboot into the new palette
             } else {
                 setAdjusting = true;
             }
         }
     }
+
+    if (restartAtMs && millis() > restartAtMs) { settingsUpdateUi(); lv_timer_handler(); ESP.restart(); }
 
     if (setWifiConnecting) {
         if (WiFi.status() == WL_CONNECTED) { setWifiConnecting = false; toast("#" HEX_GREEN " CONNECTED#"); }
@@ -4124,13 +4148,105 @@ static void upLoop(char c, int, bool press)
     if (millis() - lastUi > 300) { lastUi = millis(); upUpdateUi(); }
 }
 
+// ---------- Help app ----------
+// A key list per app, so the keys don't have to be remembered or looked up in the README.
+
+struct HelpPage { const char *title; const char *body; };
+static const HelpPage HELP_PAGES[] = {
+    {"GENERAL",
+     "Wheel: move / adjust\nPress/Enter: open or OK\n1-9: pick a menu item\nBackspace: go back\nHold encoder at boot:\nopens Launcher"},
+    {"WARDRIVE",
+     "G start   S stop\nSpace toggles\nA scan mode:\nPASS300 / ACT100 / TABLE\n(active = sends probes)\nM mesh   E new session\nU upload (home Wi-Fi)\nWheel zooms the map"},
+    {"WD CORE",
+     "Collects from nodes\nG start   S stop\nWheel: scroll node list\nMAC: set it on a node\nHELD: waiting for GPS\nTag: W WarHog P Piglet\nB Biscuit, none = C5"},
+    {"WD UPLOAD",
+     "U or press: upload\nnew files to WiGLE and\nWDGWars. S cancels.\nKeys: Settings, UPLOAD\nKEYS, or text files in\n/loot: wigle_api_name\n.txt, wigle_api_token\n.txt, wdg_key.txt"},
+    {"BLE SCAN",
+     "Passive BLE scanner.\nFlags tracker makers\n(Apple Find My, Tile,\nSmartTag) as a hint.\nLogs to WiGLE CSV."},
+    {"FOX HUNT",
+     "Wheel: pick a device\nPress: lock on, track\nits signal on the radar\nBackspace: unlock, then\nback to the menu"},
+    {"SUBGHZ VIEW",
+     "Spectrum waterfall.\nB cycles the band:\n902-928, 433-435,\nwideband.\nEnergy detection only,\nnothing is sent."},
+    {"MC CHAT",
+     "MeshCore chat. Type;\nEnter sends; Backspace\ndeletes or exits.\nName and channel:\nSettings > MESHCORE.\nThis app transmits."},
+    {"SETTINGS",
+     "Wheel selects; press\nedits.\nWI-FI: pick a network;\nknown ones auto-join\nfrom the menu.\nTHEME restarts the\nPager to apply."},
+};
+static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
+
+static lv_obj_t *helpScr, *helpHead, *helpList, *helpBody;
+static int       helpSel = 0;
+
+static void helpUpdateUi()
+{
+    String list;
+    for (int i = 0; i < HELP_COUNT; i++) {
+        list += String(i == helpSel ? "#" HEX_CYAN " > " : "#" HEX_DIM "   ") + HELP_PAGES[i].title + "#\n";
+    }
+    lv_label_set_text(helpList, list.c_str());
+    lv_label_set_text_fmt(helpBody, "#" HEX_CYAN " %s#\n\n%s", HELP_PAGES[helpSel].title, HELP_PAGES[helpSel].body);
+}
+
+static void helpBuildUi()
+{
+    helpScr = themeNewScreen();
+    themeAddBgLeft(helpScr);
+
+    helpHead = lv_label_create(helpScr);
+    lv_label_set_recolor(helpHead, true);
+    lv_obj_set_style_text_font(helpHead, &lv_font_montserrat_20, 0);
+    lv_obj_set_width(helpHead, COL_W);
+    lv_obj_align(helpHead, LV_ALIGN_TOP_LEFT, 5, 4);
+    lv_label_set_text(helpHead, "#" HEX_CYAN " HELP#  #" HEX_DIM " WHEEL = PAGE#");
+    themeBar(helpScr, 5, 31, 120, 2, C_CYAN, LV_OPA_COVER);
+    themeBar(helpScr, 125, 31, 120, 1, C_MAG, LV_OPA_50);
+
+    helpList = lv_label_create(helpScr);
+    lv_label_set_recolor(helpList, true);
+    lv_obj_set_style_text_font(helpList, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(helpList, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_width(helpList, COL_W);
+    lv_obj_align(helpList, LV_ALIGN_TOP_LEFT, 5, 40);
+
+    themeDivider(helpScr);
+
+    lv_obj_t *panel = lv_obj_create(helpScr);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, MAP_W, MAP_H);
+    lv_obj_set_pos(panel, MAP_X, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(C_PANEL), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    helpBody = lv_label_create(panel);
+    lv_label_set_recolor(helpBody, true);
+    lv_obj_set_style_text_font(helpBody, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(helpBody, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_size(helpBody, MAP_W - 16, MAP_H - 12);
+    lv_obj_align(helpBody, LV_ALIGN_TOP_LEFT, 8, 6);
+}
+
+static void helpEnter()
+{
+    if (!helpScr) helpBuildUi();
+    lv_screen_load(helpScr);
+    helpUpdateUi();
+}
+static void helpLeave() {}
+static bool helpBack() { return false; }
+static void helpLoop(char c, int wheel, bool)
+{
+    int d = wheel + (c == 'j' ? 1 : (c == 'k' ? -1 : 0));
+    if (d) { helpSel = ((helpSel + d) % HELP_COUNT + HELP_COUNT) % HELP_COUNT; helpUpdateUi(); }
+}
+
 // ---------- App registry: add a row here for each new function, and to a category below ----------
 
 // Must stay in the same order as APPS[] below - used to build the category index lists without
 // hardcoding positions twice.
 enum AppIdx {
     APP_WARDRIVE, APP_BLE_SCAN, APP_FOX_HUNT, APP_ROGUE_AP, APP_SUBGHZ_VIEW,
-    APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS
+    APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS, APP_HELP
 };
 
 static const App APPS[] = {
@@ -4173,6 +4289,9 @@ static const App APPS[] = {
     {"SETTINGS", "DISPLAY + WI-FI",
      "Screen brightness, screen timeout, and a basic Wi-Fi connect/disconnect using /loot/network.csv. Brightness and timeout are saved across reboots.",
      settingsEnter, settingsLeave, settingsLoop, settingsBack},
+    {"HELP", "KEYS FOR EACH APP",
+     "A page per app listing its keys and what the on-screen counters mean. Wheel switches pages.",
+     helpEnter, helpLeave, helpLoop, helpBack},
 };
 static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 
@@ -4180,7 +4299,7 @@ static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_ROGUE_AP, APP_WIFI_CHANS, APP_NET_RECON, APP_PMKID_CAP};
 static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_FOX_HUNT, APP_MC_CHAT};
 static const int CAT_RADIO_NFC[] = {APP_SUBGHZ_VIEW, APP_NFC_INSPECT};
-static const int CAT_SETTINGS[]  = {APP_SETTINGS};
+static const int CAT_SETTINGS[]  = {APP_SETTINGS, APP_HELP};
 
 static const MenuCategory CATEGORIES[] = {
     {"WI-FI", "WI-FI AUDIT TOOLS",
@@ -4193,7 +4312,7 @@ static const MenuCategory CATEGORIES[] = {
      "Sub-GHz energy detection and NFC tag inspection.",
      CAT_RADIO_NFC, sizeof(CAT_RADIO_NFC) / sizeof(CAT_RADIO_NFC[0])},
     {"SETTINGS", "DEVICE SETTINGS",
-     "Brightness, screen timeout and Wi-Fi.",
+     "Brightness, screen timeout, Wi-Fi, keys, and a help page per app.",
      CAT_SETTINGS, sizeof(CAT_SETTINGS) / sizeof(CAT_SETTINGS[0])},
 };
 static const int CATEGORY_COUNT = sizeof(CATEGORIES) / sizeof(CATEGORIES[0]);
@@ -4222,6 +4341,7 @@ static void showSplash()
     lv_obj_t *img = lv_image_create(scr);
     lv_image_set_src(img, &dsc);
     lv_obj_set_pos(img, 0, 0);
+    themeTintArt(img);
 
     themeDivider(scr);
 
@@ -4327,6 +4447,7 @@ void setup()
     // this is where its settings, keys and MeshCore identity come back from the card's backup.
     sdOk = instance.installSD();
     if (sdOk) settingsRestoreIfEmpty();
+    themeLoad();            // the saved palette, before any screen is built
     settingsLoad();
     scanModeLoad();
     instance.setBrightness(settingsBrightness);
