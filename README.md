@@ -156,7 +156,12 @@ it as unreliable). Flashing over USB replaces Launcher.
   open a direct message. Sent messages show `..` (sending), `OK` (the other node acknowledged) or
   `FAIL` (three tries, the last as a flood, got no acknowledgement). Only chat nodes can be messaged;
   one message is in flight at a time with a short queue behind it. **ME** shows this node and sends an
-  advert when you press.
+  advert when you press. It also shows `HEARD adv / dm / chan`: how many adverts, direct messages and
+  channel messages the radio has picked up, which helps when something isn't showing up.
+  **To receive DMs from a node, the Pager must have heard that node advertise first** (an advert carries
+  the key the messages are encrypted to), so ask the other device to send an advert while you are close
+  and wait for it to appear in NODES. The other device likewise needs your advert before it can message
+  you.
   Adverts go out when the app opens, every 30 minutes while it is open, and on demand. They carry the
   node name only, never a position. The Pager does **not** relay other nodes' packets (it is a handheld
   client, not a repeater). Known nodes are saved to `/loot/mesh_contacts.bin` and reloaded next time.
