@@ -10,7 +10,13 @@
 static const uint8_t  ESPNOW_CHANNEL = 6;
 static const char     MAGIC[4] = {'E', 'N', 'O', 'W'};
 static const int      TEXT_MAX = 200;
-enum : uint8_t { MSG_CORE_REQUEST = 1, MSG_CORE_REPLY = 2, MSG_HEARTBEAT = 3, MSG_TEXT = 4, MSG_ADMIN = 5 };
+// Types 1-5 are the C5 Wardriver protocol. Biscuit nodes use the same packet layout plus a few more
+// types: 7 = node hello (firmware string), 10 = channel config from the Core ("channels=..;dwell=80"),
+// 11 = node's ack of that, 15 = node's ack of the role message. Type 5 doubles as the Core's "role"
+// message to a Biscuit node (text[0] = 1, wifi scanner) but as a packed channel-range struct to a C5.
+enum : uint8_t { MSG_CORE_REQUEST = 1, MSG_CORE_REPLY = 2, MSG_HEARTBEAT = 3, MSG_TEXT = 4, MSG_ADMIN = 5,
+                 MSG_HELLO = 7, MSG_CONFIG = 10, MSG_CONFIG_ACK = 11, MSG_ROLE_ACK = 15 };
+enum : uint8_t { KIND_UNKNOWN = 0, KIND_BISCUIT = 1 };
 
 typedef struct __attribute__((packed)) {
     char     magic[4];
@@ -64,13 +70,19 @@ struct Node {
     bool     active;
     uint8_t  mac[6];
     uint32_t lastMs;
+    uint32_t regMs;                  // when it registered
     uint32_t records;
     uint8_t  startIdx, endIdx, adminVersionSent;
     bool     dirty;
+    uint8_t  kind;                   // KIND_UNKNOWN (treated as a C5 node) or KIND_BISCUIT
+    bool     gotData;                // sent a heartbeat or record since registering
+    uint8_t  reqAfterReg;            // handshake requests seen after the first one
 };
 static const size_t TEXT_OFFSET = 11;       // magic 4 + type 1 + counter 4 + len 2
 static uint32_t cReq, cHb, cText, cTextBad, cOther;
 static char     lastBad[48];
+static uint8_t  lastOtherType;
+static char     lastOtherText[40];
 static Node    nodes[WDCORE_MAX_NODES];
 static uint8_t assignmentVersion = 0;
 static bool    running = false;
@@ -128,6 +140,7 @@ static int touchNode(const uint8_t *mac, bool &isNew)
         nodes[i].active = true;
         memcpy(nodes[i].mac, mac, 6);
         nodes[i].lastMs = millis();
+        nodes[i].regMs  = millis();
         nodes[i].endIdx = NUM_CH - 1;
         nodes[i].dirty  = true;
         isNew = true;
@@ -176,6 +189,73 @@ static void sendAdmin(int slot)
     if (txQueued != before) {
         nd.adminVersionSent = assignmentVersion;
         nd.dirty = false;
+    }
+}
+
+// Biscuit nodes wait for two full-size packets before they start scanning: a role message, then the
+// list of channels to scan. Sent in that order; the node acks each.
+static void sendBiscuitConfig(int slot)
+{
+    Node &nd = nodes[slot];
+    TextMsg role = {};
+    memcpy(role.magic, MAGIC, 4);
+    role.type = MSG_ADMIN;
+    role.len = 1;
+    role.text[0] = 1;                                  // role: Wi-Fi scanner
+    sendTo(nd.mac, &role, sizeof(role));
+    delay(3);
+
+    TextMsg cfg = {};
+    memcpy(cfg.magic, MAGIC, 4);
+    cfg.type = MSG_CONFIG;
+    char list[TEXT_MAX + 1];
+    int n = snprintf(list, sizeof(list), "channels=");
+    int lo = nd.startIdx < NUM_CH ? nd.startIdx : 0, hi = nd.endIdx < NUM_CH ? nd.endIdx : NUM_CH - 1;
+    for (int i = lo; i <= hi && n < (int)sizeof(list) - 16; i++)
+        n += snprintf(list + n, sizeof(list) - n, i == lo ? "%u" : ",%u", SCAN_CHANNELS[i]);
+    n += snprintf(list + n, sizeof(list) - n, ";dwell=80");
+    cfg.len = (uint16_t)n;
+    memcpy(cfg.text, list, n + 1);
+    sendTo(nd.mac, &cfg, sizeof(cfg));
+    nd.dirty = false;
+}
+
+// Core liveness: nodes drop the Core after ~30 s of silence (Biscuit does), so beat every 5 s. One
+// broadcast reaches everyone; with all 20 peer slots taken by nodes there's no room to register the
+// broadcast address, so fall back to one unicast per node.
+static uint32_t hbCounter = 0;
+static void heartbeatAll()
+{
+    static const uint8_t BC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    TextMsg m = {};
+    memcpy(m.magic, MAGIC, 4);
+    m.type = MSG_HEARTBEAT;
+    m.counter = ++hbCounter;
+    if (ensurePeer(BC)) { esp_now_send(BC, (const uint8_t *)&m, sizeof(m)); return; }
+    for (auto &nd : nodes) {
+        if (!nd.active) continue;
+        sendTo(nd.mac, &m, sizeof(m));
+        delay(3);
+    }
+}
+
+// Every 5 s: heartbeat, keep Biscuit nodes' config fresh (they may have missed it mid-scan), and decide
+// which silent nodes are Biscuit. A C5 node starts talking by itself after registering; a node that is
+// still silent 8 s later and has asked to register again is waiting for a role message, so it's Biscuit.
+static uint32_t lastBeat = 0;
+static void periodic(uint32_t now)
+{
+    if (now - lastBeat < 5000) return;
+    lastBeat = now;
+    heartbeatAll();
+    for (int i = 0; i < WDCORE_MAX_NODES; i++) {
+        Node &nd = nodes[i];
+        if (!nd.active) continue;
+        if (nd.kind == KIND_UNKNOWN && !nd.gotData && nd.reqAfterReg >= 1 && now - nd.regMs >= 8000) {
+            nd.kind = KIND_BISCUIT;
+            nd.dirty = true;
+        }
+        if (nd.kind == KIND_BISCUIT) sendBiscuitConfig(i);
     }
 }
 
@@ -245,6 +325,8 @@ bool wdcoreBegin()
     qHead = 0; qTail = 0; dropped = 0;
     cReq = cHb = cText = cTextBad = cOther = 0;
     lastBad[0] = 0;
+    lastOtherType = 0; lastOtherText[0] = 0;
+    lastBeat = 0; hbCounter = 0;
     assignmentVersion = 0;
     lastStaleCheck = millis();
     esp_now_register_recv_cb(onRecv);
@@ -270,6 +352,7 @@ bool wdcorePoll(WdRecord &out)
     if (!running) return false;
     uint32_t now = millis();
     if (now - lastStaleCheck > 2000) { lastStaleCheck = now; removeStale(); }
+    periodic(now);
 
     while (qTail.load() != qHead.load()) {
         uint8_t t = qTail.load();
@@ -281,8 +364,11 @@ bool wdcorePoll(WdRecord &out)
             int s = touchNode(p.src, isNew);
             if (type == MSG_CORE_REQUEST) sendReply(p.src);
             if (s >= 0) {
+                Node &nd = nodes[s];
                 if (isNew) topologyChanged();
-                if (nodes[s].dirty) sendAdmin(s);
+                else if (type == MSG_CORE_REQUEST && now - nd.regMs > 3000 && nd.reqAfterReg < 255) nd.reqAfterReg++;
+                if (type == MSG_HEARTBEAT) nd.gotData = true;
+                if (nd.dirty) { if (nd.kind == KIND_BISCUIT) sendBiscuitConfig(s); else sendAdmin(s); }
             }
             if (type == MSG_CORE_REQUEST) cReq++; else cHb++;
         } else if (type == MSG_TEXT && p.len > TEXT_OFFSET) {
@@ -292,7 +378,7 @@ bool wdcorePoll(WdRecord &out)
             size_t avail = p.len - TEXT_OFFSET;
             size_t n = m->len < avail ? m->len : avail;
             int s = findNode(p.src);
-            if (s >= 0) nodes[s].lastMs = now;      // a node that only talks stays alive
+            if (s >= 0) { nodes[s].lastMs = now; nodes[s].gotData = true; }   // a node that only talks stays alive
             if (n <= TEXT_MAX && parseLine(m->text, n, out)) {
                 memcpy(out.nodeMac, p.src, 6);
                 if (s >= 0) nodes[s].records++;
@@ -303,6 +389,23 @@ bool wdcorePoll(WdRecord &out)
             }
         } else {
             cOther++;
+            // Keep the last unrecognised packet so the screen can show what a new kind of node sends.
+            lastOtherType = type;
+            size_t n = p.len > TEXT_OFFSET ? p.len - TEXT_OFFSET : 0;
+            if (n > sizeof(lastOtherText) - 1) n = sizeof(lastOtherText) - 1;
+            memcpy(lastOtherText, p.data + TEXT_OFFSET, n);
+            lastOtherText[n] = 0;
+            for (size_t i = 0; i < n; i++) if ((uint8_t)lastOtherText[i] < 0x20 || (uint8_t)lastOtherText[i] > 0x7E) lastOtherText[i] = '.';
+            // A hello or an ack of the role/config messages only comes from a Biscuit-style node.
+            if (type == MSG_HELLO || type == MSG_CONFIG_ACK || type == MSG_ROLE_ACK) {
+                int s = touchNode(p.src, isNew);
+                if (s >= 0) {
+                    if (isNew) topologyChanged();
+                    nodes[s].kind = KIND_BISCUIT;
+                    nodes[s].gotData = true;
+                    if (nodes[s].dirty) sendBiscuitConfig(s);
+                }
+            }
         }
         qTail.store((t + 1) % QN);
         if (haveRecord) return true;                // the rest of the queue waits for the next call
@@ -323,6 +426,7 @@ bool wdcoreNode(int activeIndex, WdNodeInfo &out)
         out.endCh   = SCAN_CHANNELS[nd.endIdx < NUM_CH ? nd.endIdx : NUM_CH - 1];
         out.ageSec  = (millis() - nd.lastMs) / 1000;
         out.records = nd.records;
+        out.biscuit = nd.kind == KIND_BISCUIT;
         return true;
     }
     return false;
@@ -336,6 +440,12 @@ void wdcoreMac(char out[18])
 }
 
 uint32_t wdcoreDropped() { return dropped.load(); }
+
+bool wdcoreLastOther(uint32_t &count, int &type, const char *&text)
+{
+    count = cOther; type = lastOtherType; text = lastOtherText;
+    return cOther > 0;
+}
 
 void wdcoreTxStats(uint32_t &queued, uint32_t &ok, uint32_t &fail, uint32_t &err, int &lastErr)
 {

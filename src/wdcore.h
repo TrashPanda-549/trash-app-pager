@@ -25,6 +25,7 @@ struct WdNodeInfo {
     uint8_t  startCh, endCh;     // channel numbers assigned to this node (first/last of its slice)
     uint32_t ageSec;             // seconds since the node was last heard
     uint32_t records;            // records received from it
+    bool     biscuit;            // Biscuit-style node (needs role + channel-config messages), else C5 Wardriver
 };
 
 bool     wdcoreBegin();                       // lock to channel 6, start ESP-NOW; false if it fails
@@ -36,6 +37,8 @@ bool     wdcoreNode(int activeIndex, WdNodeInfo &out);
 void     wdcoreMac(char out[18]);             // this device's Wi-Fi MAC, the "Core MAC" to enter on a node
 // Packet counters since start, plus the most recent record text that failed to parse.
 void     wdcoreStats(uint32_t &req, uint32_t &hb, uint32_t &text, uint32_t &bad, uint32_t &other, const char *&lastBadText);
+// The most recent packet of a type this Core doesn't process (count so far, type byte, its text).
+bool     wdcoreLastOther(uint32_t &count, int &type, const char *&text);
 // Our own sends (replies, admin): queued, delivered, not delivered, rejected before sending, last esp_err.
 void     wdcoreTxStats(uint32_t &queued, uint32_t &ok, uint32_t &fail, uint32_t &err, int &lastErr);
 uint32_t wdcoreDropped();                 // packets lost because the queue was full

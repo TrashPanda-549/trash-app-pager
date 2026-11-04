@@ -1,7 +1,8 @@
 # wardrive-pager
 
-Passive Wi-Fi wardriving logger for the LILYGO T-LoRa-Pager (SX1262 build).
-Listens for beacons only, tags each network with the on-board GPS position, and
+Wi-Fi wardriving logger for the LILYGO T-LoRa-Pager (SX1262 build).
+By default it listens for beacons only (passive, no probe requests); key A in Wardrive switches to
+active scanning (see "Scan modes" below). Tags each network with the on-board GPS position and
 writes WiGLE CSV v1.6 files to `/loot/wardrive/` on the SD card. Space pauses/resumes.
 
 ## Screenshots
@@ -228,6 +229,18 @@ manufacturer-ID heuristic, not a confirmed match — expect false positives and 
 shows a `TRACKER` badge on the map panel for 15s after any flagged device is seen; the BLE Scan app
 (its own menu entry) gives a full-screen alert and a running count of flagged devices.
 
+Scan modes (key A cycles them, the SCAN line on screen shows the current one):
+- `PASS300` — passive, 300 ms per channel. The default: it never transmits.
+- `ACT100` — active, 100 ms per channel. **Transmits probe requests**; this is the style of scan the
+  WarHog project uses, and it also draws out some hidden SSIDs.
+- `TABLE` — active with a per-channel dwell, one channel per scan: 70 ms on channels 1/6/11, 50 ms on
+  the other 2.4 GHz channels, 120 ms passive on 12-13. The timings come from WarHog's node scheduler.
+
+Each mode keeps its own count, so you can compare them: `U` is the unique networks that mode has heard,
+then networks per minute of scanning, then average sweep time. Pressing A shows the mode you just left.
+For a fair test, drive or walk the same route once per mode. A new session (E) resets the counts.
+Nothing here has been measured yet, so the default stays passive until real numbers say otherwise.
+
 Keys: G starts and S stops the wardrive (Space toggles). Stopping halts Wi-Fi scanning and mesh
 listening and closes the CSVs, so the card is safe to pull. M cycles mesh mode (ALL / MT / MC / OFF).
 E closes the open files and starts a new session (counters reset, the next fix opens new timestamped
@@ -240,3 +253,12 @@ Map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
 Check a file before uploading:
 
     python tools/validate_wigle.py wardrive-20261102-140309.csv
+
+## Credits
+
+- WD Core follows the node protocol of [justcallmekoko's ESP32DualBandWardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver) (MIT).
+- Biscuit-node support (role and channel-config messages, Core heartbeat) was worked out from the public
+  [Piglet](https://github.com/Hamspiced/piglet) and [WarHog](https://github.com/olosnoks/warhog) source and docs.
+  Both are CC BY-NC-SA 4.0, so no code was copied from them; only the protocol behaviour and the
+  per-channel scan timings used by the `TABLE` scan mode were taken as ideas.
+- MeshCore library (MIT) under `lib/MeshCoreLib`; map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.

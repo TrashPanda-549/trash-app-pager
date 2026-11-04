@@ -256,6 +256,28 @@ static std::unordered_map<uint64_t, int8_t> seen;   // BSSID -> strongest RSSI l
 static std::unordered_map<uint64_t, bool> unlocated; // BSSIDs shown on screen but not logged yet (no GPS fix)
 static String    recent[4];
 
+// Wardrive scan modes, switched with A so the same route can be driven in each and compared:
+//   PASS300 - passive (listen for beacons only, no probe requests), 300 ms per channel. The default.
+//   ACT100  - active (sends probe requests), 100 ms per channel, one sweep per scan.
+//   TABLE   - active with a per-channel dwell, one channel per scan: 70 ms on 1/6/11, 50 ms on the other
+//             2.4 GHz channels, 120 ms passive on 12-13 (the timings WarHog's node scheduler uses).
+// Each mode keeps its own unique-AP set and clock, so switching modes never hides what another mode found.
+enum ScanMode { SM_PASSIVE, SM_ACTIVE, SM_TABLE, SM_COUNT };
+static const char *SCAN_MODE_NAME[SM_COUNT] = {"PASS300", "ACT100", "TABLE"};
+static const uint8_t TABLE_CH[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+static const int     TABLE_N = sizeof(TABLE_CH) / sizeof(TABLE_CH[0]);
+struct ScanStats {
+    std::unordered_map<uint64_t, bool> uniq;   // BSSIDs this mode has heard
+    uint32_t heard = 0;                        // every sighting, repeats included
+    uint32_t sweeps = 0, sweepMsSum = 0;       // completed sweeps and their total duration
+    uint32_t loggingMs = 0;                    // time spent scanning (wardrive started)
+};
+static ScanStats scanStats[SM_COUNT];
+static int       scanModeSel = SM_PASSIVE;     // chosen mode
+static int       scanRunMode = SM_PASSIVE;     // mode the scan in flight was started with
+static uint8_t   tableIdx = 0;
+static uint32_t  scanStartMs = 0, sweepStartMs = 0;
+
 static const char *authName(wifi_auth_mode_t m)
 {
     switch (m) {
@@ -435,12 +457,51 @@ static void noteUnlocated(int i)
                 "  " + String(WiFi.RSSI(i)) + " dB";
 }
 
+// Starts one scan in the selected mode (see ScanMode above).
+static void startWardriveScan()
+{
+    scanRunMode = scanModeSel;
+    scanStartMs = millis();
+    // async, hidden SSIDs shown
+    if (scanRunMode == SM_ACTIVE) {
+        WiFi.scanNetworks(true, true, false, 100);
+    } else if (scanRunMode == SM_TABLE) {
+        uint8_t ch = TABLE_CH[tableIdx];
+        bool passive = ch >= 12;
+        uint16_t dwell = passive ? 120 : (ch == 1 || ch == 6 || ch == 11 ? 70 : 50);
+        if (tableIdx == 0) sweepStartMs = scanStartMs;
+        WiFi.scanNetworks(true, true, passive, dwell, ch);
+    } else {
+        WiFi.scanNetworks(true, true, true, PASSIVE_MS_PER_CH);
+    }
+    scanning = true;
+}
+
 static void handleScanResult()
 {
     int n = WiFi.scanComplete();
     if (n == WIFI_SCAN_RUNNING) return;
     scanning = false;
+
+    // Sweep timing for the mode that started this scan (a TABLE sweep is one scan per channel).
+    {
+        ScanStats &st = scanStats[scanRunMode];
+        if (scanRunMode == SM_TABLE) {
+            if (++tableIdx >= TABLE_N) { tableIdx = 0; st.sweeps++; st.sweepMsSum += millis() - sweepStartMs; }
+        } else {
+            st.sweeps++;
+            st.sweepMsSum += millis() - scanStartMs;
+        }
+    }
     if (n > 0 && logging) {
+        ScanStats &st = scanStats[scanRunMode];
+        for (int i = 0; i < n; i++) {
+            uint8_t *bb = WiFi.BSSID(i);
+            uint64_t k = 0;
+            for (int j = 0; j < 6; j++) k = (k << 8) | bb[j];
+            st.uniq[k] = true;
+            st.heard++;
+        }
         if (fixGood() && openLog()) {
             for (int i = 0; i < n; i++) logNetwork(i);
             logFile.flush();
@@ -505,11 +566,26 @@ static int exportSession()
     lastTrackerMs = 0;
     seen.clear();
     unlocated.clear();
+    for (auto &st : scanStats) st = ScanStats();   // a new session compares the modes from scratch
+    tableIdx = 0;
     meshSeen.clear();
     bleSeen.clear();
     bleTrackerSeen.clear();
     for (int k = 0; k < 4; k++) recent[k] = "";
     return closed;
+}
+
+// Unique APs this mode has heard per minute of scanning, and its average sweep time in seconds.
+static unsigned scanRate(int mode)
+{
+    const ScanStats &st = scanStats[mode];
+    if (st.loggingMs < 3000) return 0;   // too short to mean anything
+    return (unsigned)(st.uniq.size() * 60000.0 / st.loggingMs + 0.5);
+}
+static float scanSweepSec(int mode)
+{
+    const ScanStats &st = scanStats[mode];
+    return st.sweeps ? st.sweepMsSum / 1000.0f / st.sweeps : 0.0f;
 }
 
 static void updateUi()
@@ -529,13 +605,16 @@ static void updateUi()
         "#" HEX_DIM " SATS# %u   #" HEX_DIM " HDOP# %.1f\n"
         "#" HEX_DIM " APS# %s   #" HEX_DIM " ROWS# %u\n"
         "#" HEX_DIM " MT# %u   #" HEX_DIM " MC# %u   #" HEX_DIM " RPT# %u   #" HEX_DIM " BLE# %u\n"
-        "#" HEX_DIM " SD# %s   #" HEX_DIM " MESH# %s",
+        "#" HEX_DIM " SD# %s   #" HEX_DIM " MESH# %s\n"
+        "#" HEX_DIM " SCAN# %s  U %u  %u/MIN  %.1fs",
         instance.gps.satellites.isValid() ? (unsigned)instance.gps.satellites.value() : 0u,
         instance.gps.hdop.isValid() ? instance.gps.hdop.hdop() : 0.0,
         apsText, (unsigned)totalRows,
         (unsigned)mtNodes, (unsigned)mcNodes, (unsigned)mcRepeaters, (unsigned)bleSeen.size(),
         sdOk ? (logFile || meshFile || bleFile ? "OK" : "WAIT") : "NONE",
-        meshAvailable() ? meshModeName() : "N/A");
+        meshAvailable() ? meshModeName() : "N/A",
+        SCAN_MODE_NAME[scanModeSel], (unsigned)scanStats[scanModeSel].uniq.size(),
+        scanRate(scanModeSel), scanSweepSec(scanModeSel));
     lv_label_set_text_fmt(recentLabel, "%s\n%s\n%s\n%s",
         recent[0].c_str(), recent[1].c_str(), recent[2].c_str(), recent[3].c_str());
 
@@ -747,6 +826,14 @@ static void wardriveLoop(char c, int wheel, bool press)
         stopWardrive();
     } else if (c == ' ') {
         if (logging) stopWardrive(); else startWardrive();
+    } else if (c == 'a' || c == 'A') {
+        int prev = scanModeSel;
+        scanModeSel = (scanModeSel + 1) % SM_COUNT;
+        char msg[64];   // report the mode just left, so runs can be compared without writing numbers down
+        snprintf(msg, sizeof(msg), "#" HEX_YEL " %s: %u AP  %u/MIN#", SCAN_MODE_NAME[prev],
+                 (unsigned)scanStats[prev].uniq.size(), scanRate(prev));
+        toast(msg);
+        toastUntil = millis() + 5000;
     } else if (c == 'm' || c == 'M') {
         meshSetMode((MeshMode)((meshMode() + 1) % 4));
     } else if (c == 'e' || c == 'E') {
@@ -773,10 +860,14 @@ static void wardriveLoop(char c, int wheel, bool press)
     BleEvent bev;
     while (blePoll(bev)) bleHandle(bev);
 
+    // Time spent scanning, per mode, for the APs-per-minute figure.
+    static uint32_t lastTickMs = 0;
+    uint32_t nowMs = millis();
+    if (logging && lastTickMs && nowMs - lastTickMs < 1000) scanStats[scanModeSel].loggingMs += nowMs - lastTickMs;
+    lastTickMs = nowMs;
+
     if (!scanning && !foxScanning && !rogueScanning && !chanScanning && !pmkScanning && !setWifiScanning && logging) {
-        // async, hidden SSIDs shown, passive (listen for beacons only)
-        WiFi.scanNetworks(true, true, true, PASSIVE_MS_PER_CH);
-        scanning = true;
+        startWardriveScan();
     }
 
     static uint32_t lastUi = 0;
@@ -3316,7 +3407,8 @@ static const char *wigleAuth(const char *s)
         {"[WPA_PSK]",        "[WPA-PSK-TKIP][ESS]"},
         {"[WPA2_PSK]",       "[WPA2-PSK-CCMP][ESS]"},
         {"[WPA_WPA2_PSK]",   "[WPA-PSK-TKIP][WPA2-PSK-CCMP][ESS]"},
-        {"[WPA2]",           "[WPA2-EAP-CCMP][ESS]"},     // the node uses this label for WPA2-Enterprise
+        {"[WPA2]",           "[WPA2-EAP-CCMP][ESS]"},     // the C5 node uses this label for WPA2-Enterprise
+        {"[WPA2_ENTERPRISE]","[WPA2-EAP-CCMP][ESS]"},     // Biscuit's label for the same
         {"[WPA3_PSK]",       "[WPA3-SAE-CCMP][ESS]"},
         {"[WPA2_WPA3_PSK]",  "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]"},
         {"[WAPI_PSK]",       "[WAPI-PSK][ESS]"},
@@ -3408,6 +3500,11 @@ static void coreUpdateUi()
         sdOk ? (coreFile ? "OK" : "WAIT") : "NONE", (unsigned)rxText);
     (void)rxReq; (void)rxHb; (void)rxOther; (void)txQ; (void)txLastErr;
     if (rxBad && lastBad[0]) coreRecent[2] = String("#" HEX_YEL " BAD# ") + uiSafe(String(lastBad));
+    else {
+        uint32_t oc; int ot; const char *otx;
+        // A packet type this Core doesn't process: show it, so a node of a new kind can be worked out.
+        if (wdcoreLastOther(oc, ot, otx)) coreRecent[2] = String("#" HEX_YEL " ?T") + ot + "# " + uiSafe(String(otx)) + " x" + oc;
+    }
     lv_label_set_text_fmt(coreRecentLabel, "%s\n%s\n%s",
         coreRecent[0].c_str(), coreRecent[1].c_str(), coreRecent[2].c_str());
 
@@ -3416,15 +3513,17 @@ static void coreUpdateUi()
     const int ROWS_SHOWN = 10;
     if (coreTop > n - ROWS_SHOWN) coreTop = n - ROWS_SHOWN;
     if (coreTop < 0) coreTop = 0;
-    String list = "#" HEX_DIM " NODE        CH     AGE   ROWS#\n";
+    String list = "#" HEX_DIM " NODE       CH      AGE   ROWS#\n";
     if (n == 0) list += "\n#" HEX_YEL " WAITING FOR NODES#\n#" HEX_DIM " Set this MAC as the node's Core,#\n#" HEX_DIM " or leave it empty to auto-find.#";
     for (int i = coreTop; i < n && i < coreTop + ROWS_SHOWN; i++) {
         WdNodeInfo ni;
         if (!wdcoreNode(i, ni)) break;
         char line[64];
-        snprintf(line, sizeof(line), "%s%02X:%02X:%02X  %u-%u  %us  %u#\n",
+        // A trailing B marks a Biscuit-style node (C5 Wardriver nodes get no marker).
+        snprintf(line, sizeof(line), "%s%02X:%02X:%02X%s %u-%u  %us  %u#\n",
                  ni.ageSec > 20 ? "#" HEX_MAG " " : "#" HEX_GREEN " ",
-                 ni.mac[3], ni.mac[4], ni.mac[5], ni.startCh, ni.endCh, (unsigned)ni.ageSec, (unsigned)ni.records);
+                 ni.mac[3], ni.mac[4], ni.mac[5], ni.biscuit ? "B" : " ",
+                 ni.startCh, ni.endCh, (unsigned)ni.ageSec, (unsigned)ni.records);
         list += line;
     }
     if (n > ROWS_SHOWN) list += "#" HEX_DIM " (turn the wheel for more)#";
