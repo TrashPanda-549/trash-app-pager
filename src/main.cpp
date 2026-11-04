@@ -28,7 +28,12 @@
 #include "pmkid.h"
 #include "wdcore.h"
 #include "wdupload.h"
+#include "settings_backup.h"
 #include <vector>
+
+#ifndef APP_VERSION
+#define APP_VERSION "dev"
+#endif
 #include "splash.h"
 #include <esp_wifi.h>
 #include "theme.h"
@@ -72,7 +77,7 @@ static int       tileKeyZ[4] = {-1, -1, -1, -1};
 
 // WiGLE CSV 1.6, the layout wigle.net and wdgwars.pl both accept: a pre-header line, then 14 columns.
 static const char *WIGLE_HEADER =
-    "WigleWifi-1.6,appRelease=1.0,model=T-LoRa-Pager,release=1.0,"
+    "WigleWifi-1.6,appRelease=" APP_VERSION ",model=T-LoRa-Pager,release=1.0,"
     "device=T-LoRa-Pager,display=ST7796,board=ESP32-S3,brand=LILYGO,star=Sol,body=3,subBody=0\n"
     "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,"
     "CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n";
@@ -83,7 +88,7 @@ static const char *MESH_HEADER =
     "lat,lon,alt_m,accuracy_m,node_lat,node_lon,extra\n";
 // Same 14 WiGLE columns as Wi-Fi; BLE has no channel/frequency, and MfgrId carries the BT company ID.
 static const char *BLE_HEADER =
-    "WigleWifi-1.6,appRelease=1.0,model=T-LoRa-Pager,release=1.0,"
+    "WigleWifi-1.6,appRelease=" APP_VERSION ",model=T-LoRa-Pager,release=1.0,"
     "device=T-LoRa-Pager,display=ST7796,board=ESP32-S3,brand=LILYGO,star=Sol,body=3,subBody=0\n"
     "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,"
     "CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n";
@@ -175,6 +180,7 @@ static NetPhase  netPhase = NET_IDLE;
 static char      netSsid[33] = "";
 static char      netPass[65] = "";
 static bool      netCredsOk = false;
+static void netLoadCreds();   // defined with Net Recon below; Wardrive and WD Upload use it too
 static uint32_t  netPhaseSinceMs = 0;
 static int       netSweepIdx = 1;            // last octet being pinged, 1..254
 static uint8_t   netAliveList[NET_MAX_HOSTS];
@@ -244,6 +250,13 @@ enum SetMeshPhase { SMC_IDLE, SMC_LIST, SMC_NAME, SMC_CHNAME, SMC_CHPSK };
 static SetMeshPhase setMeshPhase = SMC_IDLE;
 static int           setMeshSel = 0;
 
+// UPLOAD KEYS row: type the WiGLE name/token and the WDGWars key straight into the Pager (same shared
+// text field, hidden as you type). Values are never shown back; the list only says SET or NOT SET.
+enum SetKeyPhase { SUK_IDLE, SUK_LIST, SUK_EDIT };
+static SetKeyPhase setKeyPhase = SUK_IDLE;
+static int           setKeySel = 0;     // 0 WiGLE name, 1 WiGLE token, 2 WDGWars key
+static const char *SET_KEY_LABEL[3] = {"WIGLE NAME", "WIGLE TOKEN", "WDGWARS KEY"};
+
 static uint32_t  toastUntil = 0;
 static char      toastText[64];
 static uint32_t  mtNodes = 0, mcNodes = 0, mcRepeaters = 0;
@@ -273,7 +286,30 @@ struct ScanStats {
     uint32_t loggingMs = 0;                    // time spent scanning (wardrive started)
 };
 static ScanStats scanStats[SM_COUNT];
-static int       scanModeSel = SM_PASSIVE;     // chosen mode
+
+// "Home Wi-Fi" offer: when Wardrive hears the network saved in /loot/network.csv and files are waiting,
+// the header offers U to jump to WD UPLOAD and start sending.
+static bool homeHeard = false, homeChecked = false, homeOffer = false, jumpToUpload = false, upAutoStart = false;
+static int  homePending = 0;
+static int       scanModeSel = SM_PASSIVE;     // chosen mode (remembered across reboots)
+
+static void scanModeSave()
+{
+    Preferences p;
+    p.begin("wd", false);
+    p.putUChar("scan", (uint8_t)scanModeSel);
+    p.end();
+    if (sdOk) settingsBackupNow();
+}
+
+static void scanModeLoad()
+{
+    Preferences p;
+    p.begin("wd", true);
+    uint8_t m = p.getUChar("scan", SM_PASSIVE);
+    p.end();
+    scanModeSel = m < SM_COUNT ? m : SM_PASSIVE;
+}
 static int       scanRunMode = SM_PASSIVE;     // mode the scan in flight was started with
 static uint8_t   tableIdx = 0;
 static uint32_t  scanStartMs = 0, sweepStartMs = 0;
@@ -501,6 +537,7 @@ static void handleScanResult()
             for (int j = 0; j < 6; j++) k = (k << 8) | bb[j];
             st.uniq[k] = true;
             st.heard++;
+            if (!homeHeard && netCredsOk && WiFi.SSID(i) == netSsid) homeHeard = true;
         }
         if (fixGood() && openLog()) {
             for (int i = 0; i < n; i++) logNetwork(i);
@@ -596,6 +633,8 @@ static void updateUi()
     else                                    { fix = "NO FIX"; fixCol = HEX_MAG; }
     lv_label_set_text_fmt(headLabel, "#%s %s#  #%s %s#",
         logging ? HEX_CYAN : HEX_MAG, logging ? "LOGGING" : "STOPPED", fixCol, fix);
+    if (!sdOk) lv_label_set_text(headLabel, "#" HEX_RED " NO SD CARD - NOT SAVING#");
+    else if (homeOffer && logging) lv_label_set_text_fmt(headLabel, "#" HEX_GREEN " HOME WI-FI: U UPLOADS (%d)#", homePending);
     if (millis() < toastUntil) lv_label_set_text(headLabel, toastText);
     // "142" logged networks, plus "(+7)" heard but not logged yet because there was no fix.
     char apsText[24];
@@ -794,6 +833,8 @@ static void wheelTask(void *)
 static void wardriveEnter()
 {
     exportSession();   // each visit starts with fresh counters and new files
+    netLoadCreds();    // the saved home network, so hearing it can offer an upload
+    homeHeard = homeChecked = homeOffer = false;
     logging = false;
     meshSetPaused(true);
     bleSetPaused(true);
@@ -826,9 +867,12 @@ static void wardriveLoop(char c, int wheel, bool press)
         stopWardrive();
     } else if (c == ' ') {
         if (logging) stopWardrive(); else startWardrive();
+    } else if ((c == 'u' || c == 'U') && homeOffer) {
+        jumpToUpload = true;   // handled in loop(): leaves Wardrive (closing its files) and starts the upload
     } else if (c == 'a' || c == 'A') {
         int prev = scanModeSel;
         scanModeSel = (scanModeSel + 1) % SM_COUNT;
+        scanModeSave();
         char msg[64];   // report the mode just left, so runs can be compared without writing numbers down
         snprintf(msg, sizeof(msg), "#" HEX_YEL " %s: %u AP  %u/MIN#", SCAN_MODE_NAME[prev],
                  (unsigned)scanStats[prev].uniq.size(), scanRate(prev));
@@ -859,6 +903,16 @@ static void wardriveLoop(char c, int wheel, bool press)
 
     BleEvent bev;
     while (blePoll(bev)) bleHandle(bev);
+
+    // First time the saved home network is heard: count what's waiting and, if anything, offer an upload.
+    if (homeHeard && !homeChecked) {
+        homeChecked = true;
+        homePending = (sdOk && wdupHasKey(WDUP_WIGLE) ? wdupPending(WDUP_WIGLE, strlen(WIGLE_HEADER) + 20) : 0) +
+                      (sdOk && wdupHasKey(WDUP_WDG)   ? wdupPending(WDUP_WDG, strlen(WIGLE_HEADER) + 20)   : 0);
+        // files from this session aren't closed yet, so also offer when there are none but rows were logged
+        homeOffer = homePending > 0 || totalRows > 0;
+        if (homeOffer && homePending == 0) homePending = 1;
+    }
 
     // Time spent scanning, per mode, for the APs-per-minute figure.
     static uint32_t lastTickMs = 0;
@@ -2782,7 +2836,8 @@ static void rogueLoop(char /*c*/, int wheel, bool /*press*/)
 // ---------- Settings app ----------
 
 static lv_obj_t *setScr, *setHead, *setHint;
-static lv_obj_t *setRowBox[4], *setRowBar[4], *setRowText[4];
+static const int SET_ROWS = 5;
+static lv_obj_t *setRowBox[SET_ROWS], *setRowBar[SET_ROWS], *setRowText[SET_ROWS];
 static lv_obj_t *setDetail;
 
 static void settingsSave()
@@ -2802,15 +2857,100 @@ static void settingsLoad()
 
 // Overwrites /loot/network.csv with one line - the same format Net Recon reads - so a connection
 // made here reconnects instantly next time and Net Recon picks up the same credentials.
+// Known networks: /loot/network.csv holds up to 5 lines of "SSID,PASSWORD". The first line is the one
+// Net Recon and WD Upload use; the Pager also joins whichever known network is in range by itself.
+struct KnownNet { char ssid[33]; char pass[65]; };
+static const int KNOWN_MAX = 5;
+static KnownNet knownNets[KNOWN_MAX];
+static int      knownCount = 0;
+
+static void knownLoad()
+{
+    knownCount = 0;
+    if (!sdOk) return;
+    File f = SD.open("/loot/network.csv", FILE_READ);
+    if (!f) return;
+    while (f.available() && knownCount < KNOWN_MAX) {
+        String line = f.readStringUntil('\n');
+        line.trim();
+        int comma = line.indexOf(',');
+        if (comma < 1) continue;
+        KnownNet &k = knownNets[knownCount];
+        snprintf(k.ssid, sizeof(k.ssid), "%s", line.substring(0, comma).c_str());
+        snprintf(k.pass, sizeof(k.pass), "%s", line.substring(comma + 1).c_str());
+        knownCount++;
+    }
+    f.close();
+}
+
+// Saves a network as the first line, keeping the others (and dropping an older line for the same SSID).
 static void saveNetworkCreds(const char *ssid, const char *pass)
 {
     if (!sdOk) return;
+    knownLoad();
+    KnownNet list[KNOWN_MAX];
+    int n = 0;
+    snprintf(list[n].ssid, sizeof(list[n].ssid), "%s", ssid);
+    snprintf(list[n].pass, sizeof(list[n].pass), "%s", pass);
+    n++;
+    for (int i = 0; i < knownCount && n < KNOWN_MAX; i++)
+        if (strcmp(knownNets[i].ssid, ssid) != 0) list[n++] = knownNets[i];
     SD.mkdir("/loot");
     SD.remove("/loot/network.csv");   // FILE_WRITE's append-vs-truncate behavior isn't worth trusting
     File f = SD.open("/loot/network.csv", FILE_WRITE);
     if (!f) return;
-    f.printf("%s,%s\n", ssid, pass);
+    for (int i = 0; i < n; i++) f.printf("%s,%s\n", list[i].ssid, list[i].pass);
     f.close();
+}
+
+// Auto-connect: from the main menu, when not connected, scan for the known networks and join the
+// strongest one in range. Retries every minute. It never runs while an app is open (apps own the
+// radio), and a Disconnect from Settings switches it off until you connect again or reboot.
+enum AutoWifi { AW_IDLE, AW_SCANNING, AW_CONNECTING };
+static AutoWifi awState = AW_IDLE;
+static uint32_t awSince = 0, awNextTry = 0;
+static bool     awUserOff = false;
+
+static void autoWifiStop()
+{
+    if (awState == AW_SCANNING) WiFi.scanDelete();
+    awState = AW_IDLE;
+}
+
+static void autoWifiTick()
+{
+    uint32_t now = millis();
+    if (awUserOff || !sdOk) return;
+    if (WiFi.status() == WL_CONNECTED) { awState = AW_IDLE; return; }
+
+    if (awState == AW_IDLE) {
+        if (now < awNextTry || scanning || foxScanning || rogueScanning || chanScanning || pmkScanning || setWifiScanning) return;
+        knownLoad();
+        if (!knownCount) { awNextTry = now + 60000; return; }
+        WiFi.scanNetworks(true, true, false, 120);
+        awState = AW_SCANNING;
+        awSince = now;
+    } else if (awState == AW_SCANNING) {
+        int n = WiFi.scanComplete();
+        if (n == WIFI_SCAN_RUNNING) {
+            if (now - awSince > 15000) { WiFi.scanDelete(); awState = AW_IDLE; awNextTry = now + 60000; }
+            return;
+        }
+        int best = -1, bestRssi = -1000;
+        for (int i = 0; i < n; i++) {
+            String s = WiFi.SSID(i);
+            for (int k = 0; k < knownCount; k++)
+                if (s == knownNets[k].ssid && WiFi.RSSI(i) > bestRssi) { best = k; bestRssi = WiFi.RSSI(i); }
+        }
+        WiFi.scanDelete();
+        if (best < 0) { awState = AW_IDLE; awNextTry = now + 30000; return; }   // none in range right now
+        WiFi.disconnect();
+        WiFi.begin(knownNets[best].ssid, knownNets[best].pass[0] ? knownNets[best].pass : nullptr);
+        awState = AW_CONNECTING;
+        awSince = now;
+    } else {   // AW_CONNECTING
+        if (now - awSince > 15000) { WiFi.disconnect(); awState = AW_IDLE; awNextTry = now + 60000; }
+    }
 }
 
 static void setWifiHandleScanResult()
@@ -2854,7 +2994,7 @@ static void settingsUpdateUi()
     if (setWifiPhase == SWF_PASSWORD) {
         lv_obj_clear_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
         setHeadText("#" HEX_CYAN " ENTER PASSWORD#");
-        for (int r = 0; r < 4; r++) {
+        for (int r = 0; r < SET_ROWS; r++) {
             lv_label_set_text(setRowText[r], "");
             lv_obj_set_style_bg_opa(setRowBox[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(setRowBar[r], LV_OPA_TRANSP, 0);
@@ -2867,7 +3007,7 @@ static void settingsUpdateUi()
 
     if (setWifiPhase == SWF_SCANNING) {
         setHeadText("#" HEX_CYAN " SCANNING...#");
-        for (int r = 0; r < 4; r++) {
+        for (int r = 0; r < SET_ROWS; r++) {
             lv_label_set_text(setRowText[r], "");
             lv_obj_set_style_bg_opa(setRowBox[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(setRowBar[r], LV_OPA_TRANSP, 0);
@@ -2892,15 +3032,49 @@ static void settingsUpdateUi()
             lv_obj_set_style_bg_opa(setRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         }
-        lv_label_set_text(setRowText[3], "");
-        lv_obj_set_style_bg_opa(setRowBox[3], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_opa(setRowBar[3], LV_OPA_TRANSP, 0);
+        for (int r = 3; r < SET_ROWS; r++) {
+            lv_label_set_text(setRowText[r], "");
+            lv_obj_set_style_bg_opa(setRowBox[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(setRowBar[r], LV_OPA_TRANSP, 0);
+        }
         if (setWifiCandCount > 0) {
             const SetApCand &cand = setWifiCands[setWifiSel];
             lv_label_set_text_fmt(setDetail, "#" HEX_CYAN " %s#\n\n%s   %d dBm\n\n#" HEX_DIM " PRESS TO CONNECT#",
                 cand.ssid, cand.open ? "OPEN NETWORK" : "SECURED - NEEDS A PASSWORD", cand.rssi);
         }
         lv_label_set_text(setHint, "WHEEL SELECT   PRESS CONNECT   BACKSPACE CANCELS");
+        return;
+    }
+
+    if (setKeyPhase == SUK_EDIT) {
+        lv_obj_clear_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
+        char hdr[40];
+        snprintf(hdr, sizeof(hdr), "#" HEX_CYAN " %s#", SET_KEY_LABEL[setKeySel]);
+        setHeadText(hdr);
+        for (int r = 0; r < SET_ROWS; r++) {
+            lv_label_set_text(setRowText[r], "");
+            lv_obj_set_style_bg_opa(setRowBox[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(setRowBar[r], LV_OPA_TRANSP, 0);
+        }
+        lv_label_set_text(setDetail, "#" HEX_DIM " Shown while you type, never\nshown again. Enter on an empty\nfield clears this key.#");
+        lv_label_set_text(setHint, "TYPE ON THE KEYBOARD   ENTER SAVES   BACKSPACE DELETES");
+        return;
+    }
+
+    if (setKeyPhase == SUK_LIST) {
+        lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
+        setHeadText("#" HEX_CYAN " UPLOAD KEYS#");
+        for (int r = 0; r < SET_ROWS; r++) {
+            bool used = r < 3;
+            bool sel = used && r == setKeySel;
+            if (used) lv_label_set_text_fmt(setRowText[r], "#%06X %s  %s#", sel ? C_TEXT : C_DIM, SET_KEY_LABEL[r], wdupKeySet(r) ? "SET" : "NOT SET");
+            else lv_label_set_text(setRowText[r], "");
+            lv_obj_set_style_bg_opa(setRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        }
+        lv_label_set_text(setDetail,
+            "#" HEX_DIM " PRESS TO TYPE A KEY#\n\nFor WD UPLOAD. WiGLE needs the\nAPI name and token from your\naccount page; WDGWars needs its\nAPI key. Saved in the Pager's\nmemory and backed up to the\nSD card.");
+        lv_label_set_text(setHint, "WHEEL SELECT   PRESS EDIT   BACKSPACE CANCELS");
         return;
     }
 
@@ -2911,7 +3085,7 @@ static void settingsUpdateUi()
         char hdr[32];
         snprintf(hdr, sizeof(hdr), "#" HEX_CYAN " %s#", what);
         setHeadText(hdr);
-        for (int r = 0; r < 4; r++) {
+        for (int r = 0; r < SET_ROWS; r++) {
             lv_label_set_text(setRowText[r], "");
             lv_obj_set_style_bg_opa(setRowBox[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(setRowBar[r], LV_OPA_TRANSP, 0);
@@ -2936,9 +3110,11 @@ static void settingsUpdateUi()
             lv_obj_set_style_bg_opa(setRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         }
-        lv_label_set_text(setRowText[3], "");
-        lv_obj_set_style_bg_opa(setRowBox[3], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_opa(setRowBar[3], LV_OPA_TRANSP, 0);
+        for (int r = 3; r < SET_ROWS; r++) {
+            lv_label_set_text(setRowText[r], "");
+            lv_obj_set_style_bg_opa(setRowBox[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(setRowBar[r], LV_OPA_TRANSP, 0);
+        }
         lv_label_set_text(setDetail,
             "#" HEX_DIM " PRESS TO EDIT#\n\nNode name shows up as the\nsender on chat messages.\nChannel name + key together\npick which MeshCore channel\nthis device joins - change\nboth to match a private one,\nor leave as-is for the\ndefault public channel.");
         lv_label_set_text(setHint, "WHEEL SELECT   PRESS EDIT   BACKSPACE CANCELS");
@@ -2949,16 +3125,17 @@ static void settingsUpdateUi()
     lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
     setHeadText("#" HEX_CYAN " SETTINGS#");
 
-    char row0[32], row1[32], row2[40], row3[32];
+    char row0[32], row1[32], row2[40], row3[32], row4[40];
     snprintf(row0, sizeof(row0), "BRIGHTNESS  %u/%u", settingsBrightness, (unsigned)DEVICE_MAX_BRIGHTNESS_LEVEL);
     snprintf(row1, sizeof(row1), "SCREEN TIMEOUT  %s", SETTINGS_TIMEOUT_LABEL[settingsTimeoutIdx]);
     if (WiFi.status() == WL_CONNECTED) snprintf(row2, sizeof(row2), "WI-FI  %s", WiFi.SSID().c_str());
     else if (setWifiConnecting) snprintf(row2, sizeof(row2), "WI-FI  CONNECTING...");
     else snprintf(row2, sizeof(row2), "WI-FI  OFF");
     snprintf(row3, sizeof(row3), "MESHCORE  %s", mcnChannelName());
-    const char *labels[4] = {row0, row1, row2, row3};
+    snprintf(row4, sizeof(row4), "UPLOAD KEYS  %d/3 SET", (int)wdupKeySet(0) + (int)wdupKeySet(1) + (int)wdupKeySet(2));
+    const char *labels[SET_ROWS] = {row0, row1, row2, row3, row4};
 
-    for (int r = 0; r < 4; r++) {
+    for (int r = 0; r < SET_ROWS; r++) {
         bool sel = r == setRow;
         uint32_t col = sel && setAdjusting ? C_GREEN : (sel ? C_TEXT : C_DIM);
         lv_label_set_text_fmt(setRowText[r], "#%06X %s#", col, labels[r]);
@@ -2979,6 +3156,8 @@ static void settingsUpdateUi()
         }
     } else if (setRow == 3) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nNode name and the channel\nthis device joins on MeshCore\nChat (see the MC Chat app).");
+    } else if (setRow == 4) {
+        lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nThe WiGLE name and token and\nthe WDGWars key that WD UPLOAD\nuses. Type them here instead\nof using SD text files.");
     } else {
         lv_label_set_text_fmt(setDetail, "#" HEX_DIM " %s#\n\nWHEEL SELECT\nPRESS %s",
             setRow == 0 ? "DISPLAY BRIGHTNESS" : "HOW LONG IDLE BEFORE\nTHE SCREEN DIMS",
@@ -3000,8 +3179,8 @@ static void settingsBuildUi()
     themeBar(setScr, 5, 31, 120, 2, C_CYAN, LV_OPA_COVER);
     themeBar(setScr, 125, 31, 120, 1, C_MAG, LV_OPA_50);
 
-    themeRowList(setScr, 5, 48, COL_W - 8, 36, 30, 4, setRowBox, setRowBar, setRowText);
-    for (int r = 0; r < 4; r++) lv_label_set_recolor(setRowText[r], true);
+    themeRowList(setScr, 5, 44, COL_W - 8, 32, 27, SET_ROWS, setRowBox, setRowBar, setRowText);
+    for (int r = 0; r < SET_ROWS; r++) lv_label_set_recolor(setRowText[r], true);
 
     setHint = lv_label_create(setScr);
     lv_obj_set_style_text_font(setHint, &lv_font_montserrat_12, 0);
@@ -3045,13 +3224,14 @@ static void settingsEnter()
     setAdjusting = false;
     setWifiPhase = SWF_IDLE;
     setMeshPhase = SMC_IDLE;
+    setKeyPhase = SUK_IDLE;
     lv_screen_load(setScr);
     settingsUpdateUi();
 }
 
 // Deliberately does not disconnect Wi-Fi: unlike Net Recon, the point of connecting here is to
 // have it available in the background, not just for this screen's own use.
-static void settingsLeave() {}
+static void settingsLeave() { if (sdOk) settingsBackupNow(); }   // brightness, timeout, MeshCore name/channel
 
 static bool settingsBack()
 {
@@ -3070,6 +3250,18 @@ static bool settingsBack()
     }
     if (setWifiPhase == SWF_LIST) {
         setWifiPhase = SWF_IDLE;
+        settingsUpdateUi();
+        return true;
+    }
+    if (setKeyPhase == SUK_EDIT) {
+        const char *cur = lv_textarea_get_text(setWifiTa);
+        if (cur && cur[0]) lv_textarea_delete_char(setWifiTa);
+        else setKeyPhase = SUK_LIST;
+        settingsUpdateUi();
+        return true;
+    }
+    if (setKeyPhase == SUK_LIST) {
+        setKeyPhase = SUK_IDLE;
         settingsUpdateUi();
         return true;
     }
@@ -3104,6 +3296,7 @@ static void settingsLoop(char c, int wheel, bool press)
             WiFi.disconnect();
             WiFi.begin(setWifiConnectSsid, pw[0] ? pw : nullptr);
             saveNetworkCreds(setWifiConnectSsid, pw);
+            awUserOff = false;
             setWifiConnecting = true;
             setWifiStartMs = millis();
             setWifiPhase = SWF_IDLE;
@@ -3121,6 +3314,7 @@ static void settingsLoop(char c, int wheel, bool press)
                 WiFi.disconnect();
                 WiFi.begin(cand.ssid, nullptr);
                 saveNetworkCreds(cand.ssid, "");
+                awUserOff = false;
                 setWifiConnecting = true;
                 setWifiStartMs = millis();
                 setWifiPhase = SWF_IDLE;
@@ -3136,6 +3330,23 @@ static void settingsLoop(char c, int wheel, bool press)
         }
     } else if (setWifiPhase == SWF_SCANNING) {
         // waiting on setWifiHandleScanResult(), called from the main loop's scan-drain dispatcher
+    } else if (setKeyPhase == SUK_EDIT) {
+        if (c >= 0x20 && c <= 0x7E) lv_textarea_add_char(setWifiTa, c);
+        if (activate) {
+            wdupSetKey(setKeySel, lv_textarea_get_text(setWifiTa));
+            lv_textarea_set_text(setWifiTa, "");
+            setKeyPhase = SUK_LIST;
+            toast("#" HEX_GREEN " SAVED#");
+            if (sdOk) settingsBackupNow();
+        }
+    } else if (setKeyPhase == SUK_LIST) {
+        if (wheel) setKeySel = ((setKeySel + wheel) % 3 + 3) % 3;
+        if (activate) {
+            lv_textarea_set_password_mode(setWifiTa, false);   // typed visibly so a long token can be checked
+            lv_textarea_set_max_length(setWifiTa, 127);
+            lv_textarea_set_text(setWifiTa, "");
+            setKeyPhase = SUK_EDIT;
+        }
     } else if (setMeshPhase == SMC_NAME || setMeshPhase == SMC_CHNAME || setMeshPhase == SMC_CHPSK) {
         if (c >= 0x20 && c <= 0x7E) lv_textarea_add_char(setWifiTa, c);
         if (activate) {
@@ -3184,12 +3395,13 @@ static void settingsLoop(char c, int wheel, bool press)
             settingsSave();
         }
     } else {
-        if (wheel) setRow = ((setRow + wheel) % 4 + 4) % 4;
+        if (wheel) setRow = ((setRow + wheel) % SET_ROWS + SET_ROWS) % SET_ROWS;
         if (activate) {
             if (setRow == 2) {
                 if (WiFi.status() == WL_CONNECTED) {
                     WiFi.disconnect(true);
                     setWifiConnecting = false;
+                    awUserOff = true;   // you turned it off: don't join again until you connect or reboot
                 } else if (!setWifiConnecting && !scanning && !foxScanning && !rogueScanning && !chanScanning && !pmkScanning && !setWifiScanning) {
                     WiFi.scanNetworks(true, true, true, PASSIVE_MS_PER_CH);
                     setWifiScanning = true;
@@ -3198,6 +3410,9 @@ static void settingsLoop(char c, int wheel, bool press)
             } else if (setRow == 3) {
                 setMeshSel = 0;
                 setMeshPhase = SMC_LIST;
+            } else if (setRow == 4) {
+                setKeySel = 0;
+                setKeyPhase = SUK_LIST;
             } else {
                 setAdjusting = true;
             }
@@ -3322,7 +3537,7 @@ static void mcEnter()
     mcUpdateUi();
 }
 
-static void mcLeave() { mcnLeave(); }
+static void mcLeave() { mcnLeave(); if (sdOk) settingsBackupNow(); }
 
 static bool mcBack()
 {
@@ -3417,19 +3632,33 @@ static const char *wigleAuth(const char *s)
     return s;
 }
 
-static void coreHandle(const WdRecord &r)
+// Records that arrive while there's no GPS fix (or no SD card) are held here and written, at the
+// position of the fix when it returns, instead of being dropped. A device reported again while held just
+// refreshes its entry; when full, the oldest goes.
+static const int CORE_PENDING_MAX = 150;
+static WdRecord  corePending[CORE_PENDING_MAX];
+static int       corePendingN = 0;
+
+static void coreHold(const WdRecord &r)
+{
+    for (int i = 0; i < corePendingN; i++)
+        if (memcmp(corePending[i].bssid, r.bssid, 6) == 0) { corePending[i] = r; return; }
+    if (corePendingN == CORE_PENDING_MAX) {
+        memmove(corePending, corePending + 1, sizeof(WdRecord) * (CORE_PENDING_MAX - 1));
+        corePendingN--;
+    }
+    corePending[corePendingN++] = r;
+}
+
+static bool coreCanLog() { return fixGood() && sdOk && gpsClockValid(); }
+
+// Writes one record. The caller has checked the fix and that coreFile is open.
+static void coreLog(const WdRecord &r)
 {
     uint64_t key = 0;
     for (int k = 0; k < 6; k++) key = (key << 8) | r.bssid[k];
     if (coreSeen.count(key)) return;   // one row per device, like solo mode's first sighting
-
     String label = r.ssid[0] ? uiSafe(String(r.ssid)) : String(r.ble ? "<ble>" : "<hidden>");
-    if (!fixGood() || !openCsv(coreFile, corePath, sizeof(corePath), "core", WIGLE_HEADER)) {
-        coreNoFix++;                    // not marked seen, so a later report with a fix still logs it
-        for (int k = 2; k > 0; k--) coreRecent[k] = coreRecent[k - 1];
-        coreRecent[0] = String("#" HEX_DIM " ") + (r.ble ? "BLE*# " : "WF*# ") + label + "  " + String(r.rssi) + " dB";
-        return;
-    }
     if (coreSeen.size() >= CORE_SEEN_MAX) coreSeen.clear();
     coreSeen[key] = true;
 
@@ -3468,6 +3697,31 @@ static void coreHandle(const WdRecord &r)
     coreRecent[0] = String(r.ble ? "#" HEX_MAG " BLE# " : "#" HEX_CYAN " WF# ") + label + "  " + String(r.rssi) + " dB";
 }
 
+static void coreHandle(const WdRecord &r)
+{
+    uint64_t key = 0;
+    for (int k = 0; k < 6; k++) key = (key << 8) | r.bssid[k];
+    if (coreSeen.count(key)) return;
+    if (coreCanLog() && openCsv(coreFile, corePath, sizeof(corePath), "core", WIGLE_HEADER)) { coreLog(r); return; }
+    coreNoFix++;
+    coreHold(r);
+    String label = r.ssid[0] ? uiSafe(String(r.ssid)) : String(r.ble ? "<ble>" : "<hidden>");
+    for (int k = 2; k > 0; k--) coreRecent[k] = coreRecent[k - 1];
+    coreRecent[0] = String("#" HEX_DIM " ") + (r.ble ? "BLE*# " : "WF*# ") + label + "  " + String(r.rssi) + " dB";
+}
+
+// Once a fix and the card are back, write what was held (a few per pass so the screen stays alive).
+static void coreDrainHeld()
+{
+    for (int n = 0; n < 8 && corePendingN > 0 && coreCanLog(); n++) {
+        if (!openCsv(coreFile, corePath, sizeof(corePath), "core", WIGLE_HEADER)) break;
+        WdRecord r = corePending[0];
+        memmove(corePending, corePending + 1, sizeof(WdRecord) * (corePendingN - 1));
+        corePendingN--;
+        coreLog(r);
+    }
+}
+
 static void coreUpdateUi()
 {
     const char *fix, *fixCol;
@@ -3476,6 +3730,7 @@ static void coreUpdateUi()
     else                                      { fix = "NO FIX"; fixCol = HEX_MAG; }
     lv_label_set_text_fmt(coreHead, "#%s %s#  #%s %s#",
         coreListening ? HEX_CYAN : HEX_MAG, coreListening ? "CORE" : "STOPPED", fixCol, fix);
+    if (!sdOk) lv_label_set_text(coreHead, "#" HEX_RED " NO SD CARD - NOT SAVING#");
     if (millis() < toastUntil) lv_label_set_text(coreHead, toastText);
 
     char mac[18];
@@ -3491,11 +3746,11 @@ static void coreUpdateUi()
     lv_label_set_text_fmt(coreInfo,
         "#" HEX_DIM " MAC# %s\n"
         "#" HEX_DIM " NODES# %d/%d   #" HEX_DIM " LOST# %u\n"
-        "#" HEX_DIM " WIFI# %u   #" HEX_DIM " BLE# %u   #" HEX_DIM " NOFIX# %u\n"
+        "#" HEX_DIM " WIFI# %u   #" HEX_DIM " BLE# %u   #" HEX_DIM " HELD# %u\n"
         "#" HEX_DIM " ROWS# %u   #" HEX_DIM " SATS# %u\n"
         "#" HEX_DIM " SD# %s   #" HEX_DIM " RX# %u",
         mac, wdcoreNodeCount(), WDCORE_MAX_NODES, lost,
-        (unsigned)coreWifi, (unsigned)coreBle, (unsigned)coreNoFix,
+        (unsigned)coreWifi, (unsigned)coreBle, (unsigned)corePendingN,
         (unsigned)coreRows, instance.gps.satellites.isValid() ? (unsigned)instance.gps.satellites.value() : 0u,
         sdOk ? (coreFile ? "OK" : "WAIT") : "NONE", (unsigned)rxText);
     (void)rxReq; (void)rxHb; (void)rxOther; (void)txQ; (void)txLastErr;
@@ -3519,10 +3774,10 @@ static void coreUpdateUi()
         WdNodeInfo ni;
         if (!wdcoreNode(i, ni)) break;
         char line[64];
-        // A trailing B marks a Biscuit-style node (C5 Wardriver nodes get no marker).
-        snprintf(line, sizeof(line), "%s%02X:%02X:%02X%s %u-%u  %us  %u#\n",
+        // Trailing tag: W WarHog, P Piglet, B other Biscuit-style node; a C5 Wardriver node gets no tag.
+        snprintf(line, sizeof(line), "%s%02X:%02X:%02X%c %u-%u  %us  %u#\n",
                  ni.ageSec > 20 ? "#" HEX_MAG " " : "#" HEX_GREEN " ",
-                 ni.mac[3], ni.mac[4], ni.mac[5], ni.biscuit ? "B" : " ",
+                 ni.mac[3], ni.mac[4], ni.mac[5], ni.tag,
                  ni.startCh, ni.endCh, (unsigned)ni.ageSec, (unsigned)ni.records);
         list += line;
     }
@@ -3582,6 +3837,7 @@ static void coreEnter()
     if (!coreScr) coreBuildUi();
     coreSeen.clear();
     coreRows = coreWifi = coreBle = coreNoFix = 0;
+    corePendingN = 0;
     for (int k = 0; k < 3; k++) coreRecent[k] = "";
     coreTop = 0;
     lv_screen_load(coreScr);
@@ -3606,6 +3862,7 @@ static void coreLoop(char c, int wheel, bool)
 
     WdRecord r;
     for (int i = 0; i < 8 && wdcorePoll(r); i++) coreHandle(r);   // bounded so the UI stays responsive
+    if (corePendingN) coreDrainHeld();
 
     if (coreFile && millis() - coreLastFlush > 2000) { coreLastFlush = millis(); coreFile.flush(); }
 
@@ -3621,7 +3878,10 @@ static void coreLoop(char c, int wheel, bool)
 // from small text files in /loot (see wdupload.h) into the Pager's flash, then those files are deleted.
 
 enum UpPhase { UP_IDLE, UP_CONNECT, UP_CLOCK, UP_SEND, UP_DONE };
-struct UpJob { WdService svc; String name; };
+// One job per service: all of its pending files, sent merged into a single upload where possible. If a
+// merged upload is refused for a reason that isn't about keys or limits, `single` makes the job fall back
+// to one file at a time so a single bad file can't block the rest.
+struct UpJob { WdService svc; std::vector<String> names; bool single; };
 
 static lv_obj_t *upScr, *upHead, *upInfo, *upLogLabel;
 static UpPhase   upPhase = UP_IDLE;
@@ -3674,17 +3934,25 @@ static void upStart()
     if (upPhase != UP_IDLE && upPhase != UP_DONE) return;
     if (!sdOk) { toast("#" HEX_MAG " NO SD CARD#"); return; }
     int imported = wdupImportKeys();
-    if (imported) { char m[48]; snprintf(m, sizeof(m), "#" HEX_GREEN " %d KEY%s SAVED#", imported, imported == 1 ? "" : "S"); toast(m); }
+    if (imported) {
+        char m[48]; snprintf(m, sizeof(m), "#" HEX_GREEN " %d KEY%s SAVED#", imported, imported == 1 ? "" : "S"); toast(m);
+        settingsBackupNow();   // keep the new keys in the card's backup too
+    }
     bool w = wdupHasKey(WDUP_WIGLE), d = wdupHasKey(WDUP_WDG);
     if (!w && !d) { toast("#" HEX_MAG " NO KEYS - SEE README#"); upRefreshCounts(); return; }
 
     upJobs.clear();
+    if (scanning) { WiFi.scanDelete(); scanning = false; }   // a Wardrive scan in flight would block joining Wi-Fi
     String names[UP_MAX_JOBS];
     for (int s = 0; s < 2; s++) {
         WdService svc = s == 0 ? WDUP_WIGLE : WDUP_WDG;
         if (!(s == 0 ? w : d)) continue;
         int n = wdupCollect(svc, upMinBytes(), names, UP_MAX_JOBS);
-        for (int i = 0; i < n && (int)upJobs.size() < UP_MAX_JOBS; i++) upJobs.push_back({svc, names[i]});
+        if (n > 0) {
+            UpJob job{svc, {}, false};
+            for (int i = 0; i < n; i++) job.names.push_back(names[i]);
+            upJobs.push_back(job);
+        }
     }
     upOk = upFail = 0;
     upAuthBad[0] = upAuthBad[1] = false;
@@ -3781,10 +4049,11 @@ static void upEnter()
     upPhase = UP_IDLE;
     upJobs.clear();
     for (int k = 0; k < 9; k++) upLines[k] = "";
-    wdupImportKeys();                // a key file dropped on the card is picked up on entry
+    if (wdupImportKeys() > 0) settingsBackupNow();   // a key file dropped on the card is picked up on entry
     upRefreshCounts();
     lv_screen_load(upScr);
     upUpdateUi();
+    if (upAutoStart) { upAutoStart = false; upStart(); }   // arrived from Wardrive's "home Wi-Fi" offer
 }
 
 static void upLeave() { upPhase = UP_IDLE; upJobs.clear(); }   // Wi-Fi stays as it is, like Settings
@@ -3809,26 +4078,49 @@ static void upLoop(char c, int, bool press)
         } else {
             UpJob &j = upJobs[upIdx];
             int si = j.svc == WDUP_WIGLE ? 0 : 1;
-            // "core-20261103-233215.csv" -> "core 2332": type plus HHMM, short enough to leave room for a reason.
-            String shortName = j.name;
-            int dash = shortName.indexOf('-');
-            int dot = shortName.lastIndexOf('.');
-            if (dash > 0 && dot > 4) shortName = shortName.substring(0, dash) + " " + shortName.substring(dot - 6, dot - 2);
-            String tag = String(j.svc == WDUP_WIGLE ? "W " : "D ") + shortName;
-            if (upAuthBad[si]) {
-                upFail++;
+            if (j.names.empty()) {
+                upIdx++;
+            } else if (upAuthBad[si]) {
+                // A bad key or a rate limit won't get better with the next file: skip this service's rest.
+                upFail += (int)j.names.size();
+                j.names.clear();
+                upIdx++;
             } else {
+                const String first = j.names[0];
+                bool merge = !j.single && j.names.size() > 1;
+                String sendName = first;
+                int took = 1;
+                if (merge) {   // merged-w-<date>-<time>.csv, dated by the first file
+                    int dash = first.indexOf('-');
+                    sendName = String("merged-") + (j.svc == WDUP_WIGLE ? "w-" : "d-") + (dash > 0 ? first.substring(dash + 1) : first);
+                    took = wdupMerge(j.names.data(), (int)j.names.size(), sendName, 12UL * 1024 * 1024);
+                    if (took <= 0) { merge = false; sendName = first; took = 1; }
+                }
+                // "core-20261103-233215.csv" -> "core 2332": type plus HHMM, short enough to leave room for a reason.
+                String shortName = first;
+                int dash = shortName.indexOf('-');
+                int dot = shortName.lastIndexOf('.');
+                if (dash > 0 && dot > 4) shortName = shortName.substring(0, dash) + " " + shortName.substring(dot - 6, dot - 2);
+                String tag = String(j.svc == WDUP_WIGLE ? "W " : "D ") + (merge ? String(took) + " files" : shortName);
+
                 upUpdateUi();
                 lv_label_set_text(upLogLabel, (String("#" HEX_CYAN " sending...# ") + tag).c_str());
                 lv_timer_handler();   // paint before the upload blocks for a few seconds
                 String msg;
-                bool ok = wdupUpload(j.svc, j.name, msg);
-                if (ok) upOk++; else upFail++;
-                // A bad key or a rate limit won't get better with the next file: skip this service's rest.
-                if (!ok && (msg.indexOf("bad API") >= 0 || msg.indexOf("rate limit") >= 0)) upAuthBad[si] = true;
+                bool ok = wdupUpload(j.svc, sendName, msg, !merge);
+                if (merge) wdupRemove(sendName);   // the temporary merged file
+                if (ok) {
+                    if (merge) for (int k = 0; k < took; k++) wdupMarkUploaded(j.svc, j.names[k]);
+                    j.names.erase(j.names.begin(), j.names.begin() + took);
+                    upOk += took;
+                } else {
+                    bool fatal = msg.indexOf("bad API") >= 0 || msg.indexOf("rate limit") >= 0;
+                    if (fatal) upAuthBad[si] = true;
+                    if (merge && !fatal) j.single = true;          // retry the files one at a time
+                    else { j.names.erase(j.names.begin()); upFail++; }   // a lone file that failed stays pending
+                }
                 upLog(String(ok ? "#" HEX_GREEN " OK# " : "#" HEX_MAG " FAIL# ") + uiSafe(tag) + (ok ? "" : " " + uiSafe(msg)));
             }
-            upIdx++;
         }
     }
 
@@ -4034,13 +4326,18 @@ void setup()
     Serial.begin(115200);
     instance.begin();
     beginLvglHelper(instance);
+
+    // The SD card is mounted before any setting is read: a freshly flashed Pager has empty flash, and
+    // this is where its settings, keys and MeshCore identity come back from the card's backup.
+    sdOk = instance.installSD();
+    if (sdOk) settingsRestoreIfEmpty();
     settingsLoad();
+    scanModeLoad();
     instance.setBrightness(settingsBrightness);
 
     showSplash();
     uint32_t splashStart = millis();
 
-    sdOk = instance.installSD();
     buildUi();
     bleBuildUi();
     foxBuildUi();
@@ -4063,6 +4360,7 @@ void setup()
     bleSetPaused(true);    // the BLE radio only listens while the BLE Scan app is running
     pmkBegin();
     mcnBegin();            // loads/creates the MeshCore node identity; doesn't touch the radio yet
+    if (sdOk) settingsBackupNow();   // refresh the card's copy, including a MeshCore identity made just now
 
     xTaskCreate(wheelTask, "wheel", 3072, nullptr, 1, nullptr);
 
@@ -4116,6 +4414,9 @@ void loop()
     if (pmkScanning) pmkHandleScanResult();     // same, for the PMKID capture app's target picker
     if (setWifiScanning) setWifiHandleScanResult(); // same, for Settings' Wi-Fi AP picker
 
+    // Join a known Wi-Fi by itself, but only from the main menu: an app that opens takes over the radio.
+    if (activeApp < 0) autoWifiTick(); else autoWifiStop();
+
     if (activeApp < 0) {
         const char *gps = fixGood() ? "FIX" : (instance.gps.location.isValid() ? "WEAK" : "NO FIX");
         int pick = menuLoop(c, wheel, press, gps, sdOk);
@@ -4131,6 +4432,14 @@ void loop()
         }
     } else {
         APPS[activeApp].loop(c, wheel, press);
+    }
+
+    if (jumpToUpload && activeApp >= 0) {   // Wardrive's "home Wi-Fi" offer: switch to WD UPLOAD and start
+        jumpToUpload = false;
+        APPS[activeApp].leave();
+        activeApp = APP_WD_UPLOAD;
+        upAutoStart = true;
+        APPS[activeApp].enter();
     }
 
     lv_timer_handler();

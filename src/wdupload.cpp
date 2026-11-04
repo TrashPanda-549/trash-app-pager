@@ -47,6 +47,21 @@ int wdupImportKeys()
     return n;
 }
 
+static const char *KEY_NAMES[3] = {"wname", "wtoken", "wdgkey"};
+
+bool wdupKeySet(int which) { return which >= 0 && which < 3 && prefGet(KEY_NAMES[which]).length() > 0; }
+
+void wdupSetKey(int which, const char *value)
+{
+    if (which < 0 || which > 2) return;
+    String v(value ? value : "");
+    v.trim();
+    Preferences p;
+    p.begin("wdup", false);
+    if (v.length()) p.putString(KEY_NAMES[which], v); else p.remove(KEY_NAMES[which]);
+    p.end();
+}
+
 bool wdupHasKey(WdService s)
 {
     if (s == WDUP_WIGLE) return prefGet("wname").length() && prefGet("wtoken").length();
@@ -199,7 +214,39 @@ static String jsonField(const String &body, const char *key)
     return body.substring(i, j);
 }
 
-bool wdupUpload(WdService s, const String &name, String &msg)
+void wdupMarkUploaded(WdService s, const String &name) { markUploaded((char)s, name); }
+void wdupRemove(const String &name) { SD.remove(String(DIR) + "/" + name); }
+
+int wdupMerge(const String *names, int n, const String &outName, size_t maxBytes)
+{
+    String outPath = String(DIR) + "/" + outName;
+    SD.remove(outPath);
+    File out = SD.open(outPath, FILE_WRITE);
+    if (!out) return 0;
+    int merged = 0;
+    size_t total = 0;
+    for (int i = 0; i < n; i++) {
+        File in = SD.open(String(DIR) + "/" + names[i], FILE_READ);
+        if (!in) break;                                   // vanished: stop here, the rest go next time
+        if (merged > 0 && total + in.size() > maxBytes) { in.close(); break; }
+        int lineNo = 0;
+        while (in.available()) {
+            String line = in.readStringUntil('\n');
+            if (merged > 0 && lineNo < 2) { lineNo++; continue; }   // later files: skip their two header lines
+            lineNo++;
+            out.print(line);
+            out.print('\n');
+        }
+        total += in.size();
+        in.close();
+        merged++;
+    }
+    out.close();
+    if (merged == 0) SD.remove(outPath);
+    return merged;
+}
+
+bool wdupUpload(WdService s, const String &name, String &msg, bool mark)
 {
     String path = String(DIR) + "/" + name;
     String body;
@@ -241,6 +288,6 @@ bool wdupUpload(WdService s, const String &name, String &msg)
             msg = String("HTTP ") + code + (why.length() ? " " + why : "");
         }
     }
-    if (ok) markUploaded((char)s, name);
+    if (ok && mark) markUploaded((char)s, name);
     return ok;
 }

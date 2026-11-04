@@ -26,6 +26,7 @@ struct WdNodeInfo {
     uint32_t ageSec;             // seconds since the node was last heard
     uint32_t records;            // records received from it
     bool     biscuit;            // Biscuit-style node (needs role + channel-config messages), else C5 Wardriver
+    char     tag;                // W WarHog, P Piglet, B other Biscuit-style, ' ' C5 Wardriver
 };
 
 bool     wdcoreBegin();                       // lock to channel 6, start ESP-NOW; false if it fails

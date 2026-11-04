@@ -75,6 +75,7 @@ struct Node {
     uint8_t  startIdx, endIdx, adminVersionSent;
     bool     dirty;
     uint8_t  kind;                   // KIND_UNKNOWN (treated as a C5 node) or KIND_BISCUIT
+    char     fw[16];                 // firmware string from a node's hello ("WarHog:2.7"), if it sent one
     bool     gotData;                // sent a heartbeat or record since registering
     uint8_t  reqAfterReg;            // handshake requests seen after the first one
 };
@@ -401,6 +402,7 @@ bool wdcorePoll(WdRecord &out)
                 int s = touchNode(p.src, isNew);
                 if (s >= 0) {
                     if (isNew) topologyChanged();
+                    if (type == MSG_HELLO) snprintf(nodes[s].fw, sizeof(nodes[s].fw), "%s", lastOtherText);
                     nodes[s].kind = KIND_BISCUIT;
                     nodes[s].gotData = true;
                     if (nodes[s].dirty) sendBiscuitConfig(s);
@@ -427,6 +429,9 @@ bool wdcoreNode(int activeIndex, WdNodeInfo &out)
         out.ageSec  = (millis() - nd.lastMs) / 1000;
         out.records = nd.records;
         out.biscuit = nd.kind == KIND_BISCUIT;
+        // One-letter tag for the list: W = WarHog, P = Piglet, B = other Biscuit-style, blank = C5 Wardriver.
+        out.tag = !nd.fw[0] ? (out.biscuit ? 'B' : ' ')
+                : !strncasecmp(nd.fw, "warhog", 6) ? 'W' : !strncasecmp(nd.fw, "piglet", 6) ? 'P' : 'B';
         return true;
     }
     return false;

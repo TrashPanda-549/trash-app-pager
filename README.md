@@ -67,6 +67,12 @@ node identity (a new one is generated on next boot).
 
 ## Install through bmorcelli's Launcher
 
+**Don't flash to 0x10000 over USB on a Pager that has Launcher.** Launcher keeps its own app there; the
+apps it installs live in other partitions. Writing this firmware's `firmware.bin` at 0x10000 overwrites
+Launcher. Update by copying the new `firmware.factory.bin` to the SD card and installing it from
+Launcher, or flash the full image at 0x0 (which replaces Launcher).
+
+
 If the Pager already runs [Launcher](https://github.com/bmorcelli/Launcher), you can install from the
 SD card instead of flashing over USB. Use the **full image** (`firmware.factory.bin`, the file attached
 to this repo's release): copy it to the SD card, then in Launcher pick the SD install option and
@@ -88,7 +94,7 @@ it as unreliable). Flashing over USB replaces Launcher.
   MAC empty or set it to the MAC shown on this screen. Other node firmwares (for example Biscuit
   Node) use a different protocol and won't connect. The Core hands each node a slice of the channel
   list, so more nodes means each covers fewer channels; the Pager itself doesn't scan, and it only
-  writes a record once it has a good GPS fix (earlier ones show under NOFIX). Positions are the
+  writes a record once it has a good GPS fix; records that arrive without one are held (up to 150, shown as HELD) and written when the fix returns, at the position of the fix, instead of being dropped. Positions are the
   Pager's, not the node's. The node's security labels are translated to WiGLE's (`[WPA2-PSK-CCMP][ESS]`).
   Radio is locked to channel 6 while it runs; don't use other Wi-Fi apps at the same time.
   Wardrive stays the "solo" mode: open one or the other.
@@ -100,8 +106,11 @@ it as unreliable). Flashing over USB replaces Launcher.
   open the app and then deleted from the card: `wigle_api_name.txt` and `wigle_api_token.txt` (the
   API name and token from your WiGLE account page) and `wdg_key.txt` (your WDGWars API key). Keys
   are stored unencrypted in flash, so don't use a key you can't afford to rotate. Files sent are
-  `wardrive-`, `ble-` and `core-` CSVs; mesh CSVs are a different format and are skipped. Not yet
-  tested against the live services at the time of writing.
+  `wardrive-`, `ble-` and `core-` CSVs; mesh CSVs are a different format and are skipped.
+  All pending files for a service go up as one merged CSV (falling back to one file at a time if that
+  is refused), and a WDGWars "already uploaded" reply counts as done. You can also type the keys in
+  Settings, UPLOAD KEYS; they are shown while you type and never again. While Wardrive is running and
+  hears the Wi-Fi saved in `/loot/network.csv`, its header offers `U` to jump here and upload.
 - **BLE Scan** — passive BLE scanner with a full-screen tracker alert (same heuristic and CSV as Wardrive's BLE logging, run on its own without Wi-Fi/mesh).
 - **Fox Hunt** — pick a Wi-Fi, BLE or mesh device from what's nearby (wheel to select, scrolls past 5;
   press to lock on), then track it on a radar screen: a sweep spins continuously as a "still searching"
@@ -239,7 +248,7 @@ Scan modes (key A cycles them, the SCAN line on screen shows the current one):
 Each mode keeps its own count, so you can compare them: `U` is the unique networks that mode has heard,
 then networks per minute of scanning, then average sweep time. Pressing A shows the mode you just left.
 For a fair test, drive or walk the same route once per mode. A new session (E) resets the counts.
-Nothing here has been measured yet, so the default stays passive until real numbers say otherwise.
+The mode you pick is remembered across reboots. Nothing here has been measured yet, so the default stays passive until real numbers say otherwise.
 
 Keys: G starts and S stops the wardrive (Space toggles). Stopping halts Wi-Fi scanning and mesh
 listening and closes the CSVs, so the card is safe to pull. M cycles mesh mode (ALL / MT / MC / OFF).
@@ -253,6 +262,27 @@ Map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
 Check a file before uploading:
 
     python tools/validate_wigle.py wardrive-20261102-140309.csv
+
+## Known Wi-Fi networks
+
+`/loot/network.csv` can hold up to five lines of `SSID,PASSWORD`. Connecting from Settings saves the
+network as the first line and keeps the others. While you're on the main menu and not connected, the
+Pager scans every minute or so and joins the strongest known network in range by itself, so WD Upload and
+the menu's Wi-Fi icon are ready without a visit to Settings. It never does this while an app is open
+(apps own the radio), and choosing Disconnect in Settings turns it off until you connect again or reboot.
+
+## Settings backup
+
+The Pager copies its saved settings (display, MeshCore name/identity/channel, upload keys, scan mode) to
+`/loot/settings.bak` on the SD card whenever they change. If the Pager's memory is ever empty (after a
+full USB flash, for example) and the card has that file, it loads them back at boot, so a reflash no
+longer loses your keys. The file holds the API keys and the MeshCore private key in the clear
+(hex-encoded, not encrypted), so keep the card private. Delete the file to turn the restore off.
+
+The firmware version shows on the main menu next to the title and in the `appRelease` field of the
+WiGLE CSV headers. Wardrive and Core show a red NO SD CARD banner when there is no card to save to.
+In the WD Core node list a trailing letter marks the node type: W WarHog, P Piglet, B other Biscuit-style,
+blank for a C5 Wardriver node.
 
 ## Credits
 

@@ -2,6 +2,10 @@
 #include "theme.h"
 #include <WiFi.h>
 
+#ifndef APP_VERSION
+#define APP_VERSION "dev"
+#endif
+
 static const int ROW_Y0 = 40;      // first row
 static const int ROW_H  = 34;
 static const int ROWS   = 5;       // rows visible at once
@@ -105,6 +109,13 @@ void menuBuild(const App *apps, int /*appCount*/, const MenuCategory *cats, int 
     lv_obj_set_style_text_color(titleLabel_, lv_color_hex(C_CYAN), 0);
     lv_label_set_text(titleLabel_, "MAIN MENU");
     lv_obj_align(titleLabel_, LV_ALIGN_TOP_LEFT, 5, 4);
+
+    // Firmware version, small, between the title and the Wi-Fi icon.
+    lv_obj_t *verLabel = lv_label_create(scr_);
+    lv_obj_set_style_text_font(verLabel, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(verLabel, lv_color_hex(C_DIM), 0);
+    lv_label_set_text(verLabel, "v" APP_VERSION);
+    lv_obj_align(verLabel, LV_ALIGN_TOP_LEFT, 150, 12);
     themeBar(scr_, 5, 31, 120, 2, C_CYAN, LV_OPA_COVER);
     themeBar(scr_, 125, 31, 120, 1, C_MAG, LV_OPA_50);
 
@@ -170,8 +181,10 @@ void menuBuild(const App *apps, int /*appCount*/, const MenuCategory *cats, int 
     descLabel_ = lv_label_create(panel);
     lv_obj_set_style_text_font(descLabel_, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(descLabel_, lv_color_hex(C_TEXT), 0);
-    lv_label_set_long_mode(descLabel_, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_width(descLabel_, MAP_W - 20);
+    // Fixed height with DOTS: a long description is cut off with "..." above the status line instead of
+    // running into it.
+    lv_label_set_long_mode(descLabel_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_size(descLabel_, MAP_W - 20, 96);
     lv_obj_align(descLabel_, LV_ALIGN_TOP_LEFT, 10, 76);
 
     statusLabel_ = lv_label_create(panel);
