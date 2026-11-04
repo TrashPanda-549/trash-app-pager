@@ -321,6 +321,18 @@ static void scanModeSave()
     if (sdOk) settingsBackupNow();
 }
 
+// Whether the main menu shows the MeshCore note (unread DMs / "MeshCore off, DMs are missed"). Settings row.
+static bool mcNoteOn = true;
+
+static void mcNoteSave()
+{
+    Preferences p;
+    p.begin("wd", false);
+    p.putUChar("mcnote", mcNoteOn ? 1 : 0);
+    p.end();
+    if (sdOk) settingsBackupNow();
+}
+
 static void scanModeLoad()
 {
     Preferences p;
@@ -328,6 +340,9 @@ static void scanModeLoad()
     uint8_t m = p.getUChar("scan", SM_PASSIVE);
     p.end();
     scanModeSel = m < SM_COUNT ? m : SM_PASSIVE;
+    p.begin("wd", true);
+    mcNoteOn = p.getUChar("mcnote", 1) != 0;
+    p.end();
 }
 static int       scanRunMode = SM_PASSIVE;     // mode the scan in flight was started with
 static uint8_t   tableIdx = 0;
@@ -2857,7 +2872,7 @@ static void rogueLoop(char /*c*/, int wheel, bool /*press*/)
 
 static lv_obj_t *setScr, *setHead, *setHint;
 static const int SET_ROWS = 5;     // rows on screen
-static const int SET_TOTAL = 6;    // rows in the list; the window scrolls when you go past the fifth
+static const int SET_TOTAL = 7;    // rows in the list; the window scrolls when you go past the fifth
 static int       setTop = 0;       // first row shown
 static uint32_t  restartAtMs = 0;  // set when a theme change needs a reboot to apply
 static lv_obj_t *setRowBox[SET_ROWS], *setRowBar[SET_ROWS], *setRowText[SET_ROWS];
@@ -3164,7 +3179,7 @@ static void settingsUpdateUi()
     lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
     setHeadText("#" HEX_CYAN " SETTINGS#");
 
-    char row0[32], row1[32], row2[40], row3[32], row4[40], row5[40];
+    char row0[32], row1[32], row2[40], row3[32], row4[40], row5[40], row6[40];
     snprintf(row0, sizeof(row0), "BRIGHTNESS  %u/%u", settingsBrightness, (unsigned)DEVICE_MAX_BRIGHTNESS_LEVEL);
     snprintf(row1, sizeof(row1), "SCREEN TIMEOUT  %s", SETTINGS_TIMEOUT_LABEL[settingsTimeoutIdx]);
     if (WiFi.status() == WL_CONNECTED) snprintf(row2, sizeof(row2), "WI-FI  %s", WiFi.SSID().c_str());
@@ -3173,7 +3188,8 @@ static void settingsUpdateUi()
     snprintf(row3, sizeof(row3), "MESHCORE  %s", mcnChannelName());
     snprintf(row4, sizeof(row4), "UPLOAD KEYS  %d/3 SET", (int)wdupKeySet(0) + (int)wdupKeySet(1) + (int)wdupKeySet(2));
     snprintf(row5, sizeof(row5), "THEME  %s", themeName(themeIndex()));
-    const char *labels[SET_TOTAL] = {row0, row1, row2, row3, row4, row5};
+    snprintf(row6, sizeof(row6), "MESH MENU NOTE  %s", mcNoteOn ? "ON" : "OFF");
+    const char *labels[SET_TOTAL] = {row0, row1, row2, row3, row4, row5, row6};
 
     for (int r = 0; r < SET_ROWS; r++) {
         int idx = setTop + r;
@@ -3197,6 +3213,8 @@ static void settingsUpdateUi()
         }
     } else if (setRow == 3) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nNode name and the channel\nthis device joins on MeshCore\nChat (see the MC Chat app).");
+    } else if (setRow == 6) {
+        lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO TURN IT ON OR OFF#\n\nThe line on the main menu about MeshCore: unread DMs, and the warning that MeshCore is off so DMs sent meanwhile are missed. Off hides both.");
     } else if (setRow == 5) {
         lv_label_set_text_fmt(setDetail, "#" HEX_DIM " PRESS TO CHOOSE#\n\nNow: %s\n\n%d themes to pick from.\nThe Pager restarts to\napply the one you choose.", themeName(themeIndex()), themeCount());
     } else if (setRow == 4) {
@@ -3483,6 +3501,10 @@ static void settingsLoop(char c, int wheel, bool press)
             } else if (setRow == 5) {
                 setThemeSel = themeIndex();
                 setThemeList = true;
+            } else if (setRow == 6) {
+                mcNoteOn = !mcNoteOn;
+                mcNoteSave();
+                toast(mcNoteOn ? "#" HEX_GREEN " MESH MENU NOTE ON#" : "#" HEX_DIM " MESH MENU NOTE OFF#");
             } else {
                 setAdjusting = true;
             }
@@ -4846,7 +4868,7 @@ void loop()
                 char txt[80], marked[120];
                 int sev = mcMenuNote(mcnUnreadTotal(), (uint32_t)mcnAwaySec(), mcnNodeList(tmp, 40), txt, sizeof(txt));
                 if (sev) snprintf(marked, sizeof(marked), "#%s %s#", sev == 2 ? HEX_RED : HEX_YEL, txt); else marked[0] = 0;
-                menuSetNote(marked);
+                menuSetNote(mcNoteOn ? marked : "");
             }
         }
         int pick = menuLoop(c, wheel, press, gps, sdOk, battPct, battCharging);

@@ -175,7 +175,7 @@ it as unreliable). Flashing over USB replaces Launcher.
   while MC Chat is open, so a DM sent to it while another app is running is missed. The main menu says
   so: it shows `N UNREAD DMS - OPEN MC CHAT` in red when there are unread messages, and once MC Chat has
   been closed for ten minutes or more (with nodes known) it warns that MeshCore is off and DMs sent
-  meanwhile are missed.
+  meanwhile are missed. Settings, MESH MENU NOTE turns that line off (both messages) or back on.
 - **Rogue AP** — scans continuously and flags two things: an SSID seen with mismatched security
   (e.g. one BSSID open, another WPA2, under the same name — WPA/WPA2/WPA3 differences alone don't
   count, that's normal for one AP's bands), and, if you put an optional `/loot/trusted_aps.csv`
