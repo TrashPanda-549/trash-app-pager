@@ -21,6 +21,14 @@ Captured straight from the device's screen (480x222, shown at 2x).
 
 *NFC Inspect, waiting for a tag.*
 
+<img src="docs/screenshots/11-wd-core.png" width="480" alt="WD Core"> <img src="docs/screenshots/12-wd-upload.png" width="480" alt="WD Upload">
+
+*WD Core, collecting from nodes, and WD Upload (the Wi-Fi name and MAC address are masked in these images).*
+
+<img src="docs/screenshots/13-wardrive.png" width="480" alt="Wardrive with the SCAN line"> <img src="docs/screenshots/10-help.png" width="480" alt="Help">
+
+*Wardrive with the SCAN mode line, and the Help screen.*
+
 ## What you need
 
 - A LILYGO T-LoRa-Pager (SX1262 build) and a USB-C data cable.

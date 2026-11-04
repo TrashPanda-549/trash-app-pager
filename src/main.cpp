@@ -3080,7 +3080,7 @@ static void settingsUpdateUi()
             lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         }
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO APPLY#\n\nThe Pager restarts to\nswitch theme. Backspace\ncancels without changing\nanything.");
-        lv_label_set_text(setHint, "WHEEL SELECT   PRESS APPLY   BACKSPACE CANCELS");
+        lv_label_set_text(setHint, "WHEEL SELECT   PRESS APPLY   BACK CANCELS");   // short enough not to clip
         return;
     }
 
