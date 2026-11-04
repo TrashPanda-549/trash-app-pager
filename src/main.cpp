@@ -26,6 +26,9 @@
 #include "meshcore_node.h"
 #include "ble.h"
 #include "pmkid.h"
+#include "wdcore.h"
+#include "wdupload.h"
+#include <vector>
 #include "splash.h"
 #include <esp_wifi.h>
 #include "theme.h"
@@ -3265,13 +3268,482 @@ static void mcLoop(char c, int wheel, bool press)
     }
 }
 
+// ---------- WD Core app ----------
+// Core side of a wardriving group: ESP32-C5 Wardriver nodes send what they hear over ESP-NOW; this
+// pairs each record with the Pager's own GPS position and writes one merged WiGLE CSV. The Core
+// doesn't scan itself (that's the WARDRIVE app, i.e. "solo"), and it needs a GPS fix and the SD card.
+
+static lv_obj_t *coreScr, *coreHead, *coreInfo, *coreRecentLabel, *coreNodesLabel;
+static File      coreFile;
+static char      corePath[48];
+static uint32_t  coreRows = 0, coreFileRows = 0, coreWifi = 0, coreBle = 0, coreNoFix = 0, coreLastFlush = 0;
+static std::unordered_map<uint64_t, bool> coreSeen;   // BSSID/MAC already logged
+static String    coreRecent[3];
+static int       coreTop = 0;                          // first node shown when the list outruns the panel
+static bool      coreListening = false;
+
+static const size_t CORE_SEEN_MAX = 60000;
+
+static void coreCloseFile()
+{
+    if (coreFile) { coreFile.flush(); coreFile.close(); coreFile = File(); }
+    coreFileRows = 0;
+}
+
+static void coreStart()
+{
+    if (coreListening) return;
+    if (wdcoreBegin()) { coreListening = true; toast("#" HEX_GREEN " LISTENING FOR NODES#"); }
+    else toast("#" HEX_RED " RADIO START FAILED#");
+}
+
+static void coreStop()
+{
+    if (!coreListening) return;
+    wdcoreEnd();
+    coreCloseFile();
+    coreListening = false;
+    toast("#" HEX_MAG " STOPPED#");
+}
+
+// The C5 node labels security its own way ("[WPA2_PSK]"); WiGLE's CSV uses capability strings like
+// "[WPA2-PSK-CCMP][ESS]". Anything not in the table (BLE rows, already-standard labels) passes through.
+static const char *wigleAuth(const char *s)
+{
+    static const struct { const char *from, *to; } MAP[] = {
+        {"[OPEN]",           "[ESS]"},
+        {"[WEP]",            "[WEP][ESS]"},
+        {"[WPA_PSK]",        "[WPA-PSK-TKIP][ESS]"},
+        {"[WPA2_PSK]",       "[WPA2-PSK-CCMP][ESS]"},
+        {"[WPA_WPA2_PSK]",   "[WPA-PSK-TKIP][WPA2-PSK-CCMP][ESS]"},
+        {"[WPA2]",           "[WPA2-EAP-CCMP][ESS]"},     // the node uses this label for WPA2-Enterprise
+        {"[WPA3_PSK]",       "[WPA3-SAE-CCMP][ESS]"},
+        {"[WPA2_WPA3_PSK]",  "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]"},
+        {"[WAPI_PSK]",       "[WAPI-PSK][ESS]"},
+    };
+    for (const auto &m : MAP) if (strcmp(s, m.from) == 0) return m.to;
+    return s;
+}
+
+static void coreHandle(const WdRecord &r)
+{
+    uint64_t key = 0;
+    for (int k = 0; k < 6; k++) key = (key << 8) | r.bssid[k];
+    if (coreSeen.count(key)) return;   // one row per device, like solo mode's first sighting
+
+    String label = r.ssid[0] ? uiSafe(String(r.ssid)) : String(r.ble ? "<ble>" : "<hidden>");
+    if (!fixGood() || !openCsv(coreFile, corePath, sizeof(corePath), "core", WIGLE_HEADER)) {
+        coreNoFix++;                    // not marked seen, so a later report with a fix still logs it
+        for (int k = 2; k > 0; k--) coreRecent[k] = coreRecent[k - 1];
+        coreRecent[0] = String("#" HEX_DIM " ") + (r.ble ? "BLE*# " : "WF*# ") + label + "  " + String(r.rssi) + " dB";
+        return;
+    }
+    if (coreSeen.size() >= CORE_SEEN_MAX) coreSeen.clear();
+    coreSeen[key] = true;
+
+    String ssid(r.ssid);
+    if (ssid.length() < 2 || ssid[0] != '"') ssid = csvField(ssid);   // a node may already have quoted it
+    const char *sec = r.security[0] ? wigleAuth(r.security) : "[ESS]";
+    char when[24];
+    snprintf(when, sizeof(when), "%04u-%02u-%02u %02u:%02u:%02u",
+             instance.gps.date.year(), instance.gps.date.month(), instance.gps.date.day(),
+             instance.gps.time.hour(), instance.gps.time.minute(), instance.gps.time.second());
+    char pos[64];
+    snprintf(pos, sizeof(pos), "%.6f,%.6f,%.1f,%.1f",
+             instance.gps.location.lat(), instance.gps.location.lng(),
+             instance.gps.altitude.isValid() ? instance.gps.altitude.meters() : 0.0,
+             instance.gps.hdop.hdop() * ACCURACY_PER_HDOP);
+
+    char row[360];
+    if (r.ble) {
+        snprintf(row, sizeof(row), "%02X:%02X:%02X:%02X:%02X:%02X,%s,%s,%s,,,%d,%s,,,BLE",
+                 r.bssid[0], r.bssid[1], r.bssid[2], r.bssid[3], r.bssid[4], r.bssid[5],
+                 ssid.c_str(), sec, when, r.rssi, pos);
+        coreBle++;
+    } else {
+        int ch = r.channel;
+        int freq = ch >= 1 && ch <= 13 ? 2407 + 5 * ch : ch == 14 ? 2484 : ch >= 32 && ch <= 177 ? 5000 + 5 * ch : 0;
+        snprintf(row, sizeof(row), "%02X:%02X:%02X:%02X:%02X:%02X,%s,%s,%s,%d,%d,%d,%s,,,WIFI",
+                 r.bssid[0], r.bssid[1], r.bssid[2], r.bssid[3], r.bssid[4], r.bssid[5],
+                 ssid.c_str(), sec, when, ch, freq, r.rssi, pos);
+        coreWifi++;
+    }
+    coreFile.println(row);
+    coreRows++;
+    if (++coreFileRows >= MAX_ROWS_PER_FILE) coreCloseFile();
+
+    for (int k = 2; k > 0; k--) coreRecent[k] = coreRecent[k - 1];
+    coreRecent[0] = String(r.ble ? "#" HEX_MAG " BLE# " : "#" HEX_CYAN " WF# ") + label + "  " + String(r.rssi) + " dB";
+}
+
+static void coreUpdateUi()
+{
+    const char *fix, *fixCol;
+    if (fixGood())                            { fix = "FIX";    fixCol = HEX_GREEN; }
+    else if (instance.gps.location.isValid()) { fix = "WEAK";   fixCol = HEX_YEL; }
+    else                                      { fix = "NO FIX"; fixCol = HEX_MAG; }
+    lv_label_set_text_fmt(coreHead, "#%s %s#  #%s %s#",
+        coreListening ? HEX_CYAN : HEX_MAG, coreListening ? "CORE" : "STOPPED", fixCol, fix);
+    if (millis() < toastUntil) lv_label_set_text(coreHead, toastText);
+
+    char mac[18];
+    wdcoreMac(mac);
+    uint32_t rxReq, rxHb, rxText, rxBad, rxOther;
+    const char *lastBad;
+    wdcoreStats(rxReq, rxHb, rxText, rxBad, rxOther, lastBad);
+    uint32_t txQ, txOk, txFail, txErr;
+    int txLastErr;
+    wdcoreTxStats(txQ, txOk, txFail, txErr, txLastErr);
+    // LOST: packets the radio queue dropped, plus replies a node never acknowledged.
+    unsigned lost = (unsigned)wdcoreDropped() + txFail + txErr;
+    lv_label_set_text_fmt(coreInfo,
+        "#" HEX_DIM " MAC# %s\n"
+        "#" HEX_DIM " NODES# %d/%d   #" HEX_DIM " LOST# %u\n"
+        "#" HEX_DIM " WIFI# %u   #" HEX_DIM " BLE# %u   #" HEX_DIM " NOFIX# %u\n"
+        "#" HEX_DIM " ROWS# %u   #" HEX_DIM " SATS# %u\n"
+        "#" HEX_DIM " SD# %s   #" HEX_DIM " RX# %u",
+        mac, wdcoreNodeCount(), WDCORE_MAX_NODES, lost,
+        (unsigned)coreWifi, (unsigned)coreBle, (unsigned)coreNoFix,
+        (unsigned)coreRows, instance.gps.satellites.isValid() ? (unsigned)instance.gps.satellites.value() : 0u,
+        sdOk ? (coreFile ? "OK" : "WAIT") : "NONE", (unsigned)rxText);
+    (void)rxReq; (void)rxHb; (void)rxOther; (void)txQ; (void)txLastErr;
+    if (rxBad && lastBad[0]) coreRecent[2] = String("#" HEX_YEL " BAD# ") + uiSafe(String(lastBad));
+    lv_label_set_text_fmt(coreRecentLabel, "%s\n%s\n%s",
+        coreRecent[0].c_str(), coreRecent[1].c_str(), coreRecent[2].c_str());
+
+    // Node list: last three MAC bytes, assigned channel slice, seconds since heard, records received.
+    int n = wdcoreNodeCount();
+    const int ROWS_SHOWN = 10;
+    if (coreTop > n - ROWS_SHOWN) coreTop = n - ROWS_SHOWN;
+    if (coreTop < 0) coreTop = 0;
+    String list = "#" HEX_DIM " NODE        CH     AGE   ROWS#\n";
+    if (n == 0) list += "\n#" HEX_YEL " WAITING FOR NODES#\n#" HEX_DIM " Set this MAC as the node's Core,#\n#" HEX_DIM " or leave it empty to auto-find.#";
+    for (int i = coreTop; i < n && i < coreTop + ROWS_SHOWN; i++) {
+        WdNodeInfo ni;
+        if (!wdcoreNode(i, ni)) break;
+        char line[64];
+        snprintf(line, sizeof(line), "%s%02X:%02X:%02X  %u-%u  %us  %u#\n",
+                 ni.ageSec > 20 ? "#" HEX_MAG " " : "#" HEX_GREEN " ",
+                 ni.mac[3], ni.mac[4], ni.mac[5], ni.startCh, ni.endCh, (unsigned)ni.ageSec, (unsigned)ni.records);
+        list += line;
+    }
+    if (n > ROWS_SHOWN) list += "#" HEX_DIM " (turn the wheel for more)#";
+    lv_label_set_text(coreNodesLabel, list.c_str());
+}
+
+static void coreBuildUi()
+{
+    coreScr = themeNewScreen();
+    themeAddBgLeft(coreScr);
+
+    coreHead = lv_label_create(coreScr);
+    lv_label_set_recolor(coreHead, true);
+    lv_obj_set_style_text_font(coreHead, &lv_font_montserrat_20, 0);
+    lv_label_set_long_mode(coreHead, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(coreHead, COL_W);
+    lv_obj_align(coreHead, LV_ALIGN_TOP_LEFT, 5, 4);
+
+    themeBar(coreScr, 5, 31, 120, 2, C_CYAN, LV_OPA_COVER);
+    themeBar(coreScr, 125, 31, 120, 1, C_MAG, LV_OPA_50);
+
+    coreInfo = lv_label_create(coreScr);
+    lv_label_set_recolor(coreInfo, true);
+    lv_obj_set_style_text_font(coreInfo, &lv_font_montserrat_16, 0);
+    lv_label_set_long_mode(coreInfo, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(coreInfo, COL_W);
+    lv_obj_align(coreInfo, LV_ALIGN_TOP_LEFT, 5, 38);
+
+    coreRecentLabel = lv_label_create(coreScr);
+    lv_label_set_recolor(coreRecentLabel, true);
+    lv_obj_set_style_text_font(coreRecentLabel, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(coreRecentLabel, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(coreRecentLabel, COL_W);
+    lv_obj_align(coreRecentLabel, LV_ALIGN_BOTTOM_LEFT, 5, -5);
+
+    themeDivider(coreScr);
+
+    lv_obj_t *panel = lv_obj_create(coreScr);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, MAP_W, MAP_H);
+    lv_obj_set_pos(panel, MAP_X, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(C_PANEL), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    coreNodesLabel = lv_label_create(panel);
+    lv_label_set_recolor(coreNodesLabel, true);
+    lv_obj_set_style_text_font(coreNodesLabel, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(coreNodesLabel, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_width(coreNodesLabel, MAP_W - 12);
+    lv_obj_align(coreNodesLabel, LV_ALIGN_TOP_LEFT, 6, 6);
+}
+
+static void coreEnter()
+{
+    if (!coreScr) coreBuildUi();
+    coreSeen.clear();
+    coreRows = coreWifi = coreBle = coreNoFix = 0;
+    for (int k = 0; k < 3; k++) coreRecent[k] = "";
+    coreTop = 0;
+    lv_screen_load(coreScr);
+    coreStart();
+    coreUpdateUi();
+}
+
+static void coreLeave()
+{
+    coreStop();
+    toastUntil = 0;
+}
+
+static bool coreBack() { return false; }
+
+static void coreLoop(char c, int wheel, bool)
+{
+    if (c == 'g' || c == 'G') coreStart();
+    else if (c == 's' || c == 'S') coreStop();
+    else if (c == ' ') { if (coreListening) coreStop(); else coreStart(); }
+    coreTop += wheel > 0 ? 1 : (wheel < 0 ? -1 : 0);
+
+    WdRecord r;
+    for (int i = 0; i < 8 && wdcorePoll(r); i++) coreHandle(r);   // bounded so the UI stays responsive
+
+    if (coreFile && millis() - coreLastFlush > 2000) { coreLastFlush = millis(); coreFile.flush(); }
+
+    static uint32_t lastUi = 0;
+    if (millis() - lastUi > 500) { lastUi = millis(); coreUpdateUi(); }
+}
+
+// ---------- WD Upload app ----------
+// Sends finished wardrive/BLE/core CSVs in /loot/wardrive to WiGLE and WDGWars. Joins the network in
+// /loot/network.csv (the same one Net Recon and Settings use), gets a real clock (TLS checks
+// certificate dates), uploads each file not yet sent to each service that has a key, and remembers
+// what went where in /loot/wardrive/uploaded.txt so a file is never sent twice. Keys are imported
+// from small text files in /loot (see wdupload.h) into the Pager's flash, then those files are deleted.
+
+enum UpPhase { UP_IDLE, UP_CONNECT, UP_CLOCK, UP_SEND, UP_DONE };
+struct UpJob { WdService svc; String name; };
+
+static lv_obj_t *upScr, *upHead, *upInfo, *upLogLabel;
+static UpPhase   upPhase = UP_IDLE;
+static std::vector<UpJob> upJobs;
+static size_t    upIdx = 0;
+static uint32_t  upSince = 0;
+static int       upOk = 0, upFail = 0, upPendW = 0, upPendD = 0;
+static bool      upAuthBad[2] = {false, false};   // a service rejected our key: skip its remaining files
+static String    upLines[9];
+static const int UP_MAX_JOBS = 60;
+
+static size_t upMinBytes() { return strlen(WIGLE_HEADER) + 20; }   // smaller than this = header only
+
+static void upLog(const String &s)
+{
+    for (int k = 8; k > 0; k--) upLines[k] = upLines[k - 1];
+    upLines[0] = s;
+}
+
+static void upRefreshCounts()
+{
+    upPendW = sdOk && wdupHasKey(WDUP_WIGLE) ? wdupPending(WDUP_WIGLE, upMinBytes()) : 0;
+    upPendD = sdOk && wdupHasKey(WDUP_WDG)   ? wdupPending(WDUP_WDG, upMinBytes())   : 0;
+}
+
+// TLS needs a believable clock. NTP does it once we're online; GPS time is the fallback.
+static void upSetClockFromGps()
+{
+    if (!gpsClockValid()) return;
+    struct tm t = {};
+    t.tm_year = instance.gps.date.year() - 1900;
+    t.tm_mon  = instance.gps.date.month() - 1;
+    t.tm_mday = instance.gps.date.day();
+    t.tm_hour = instance.gps.time.hour();
+    t.tm_min  = instance.gps.time.minute();
+    t.tm_sec  = instance.gps.time.second();
+    struct timeval tv = { mktime(&t), 0 };
+    settimeofday(&tv, nullptr);
+}
+
+static void upFinish(const char *why)
+{
+    upPhase = UP_DONE;
+    if (why) upLog(String("#" HEX_YEL " ") + why + "#");
+    upRefreshCounts();
+}
+
+static void upStart()
+{
+    if (upPhase != UP_IDLE && upPhase != UP_DONE) return;
+    if (!sdOk) { toast("#" HEX_MAG " NO SD CARD#"); return; }
+    int imported = wdupImportKeys();
+    if (imported) { char m[48]; snprintf(m, sizeof(m), "#" HEX_GREEN " %d KEY%s SAVED#", imported, imported == 1 ? "" : "S"); toast(m); }
+    bool w = wdupHasKey(WDUP_WIGLE), d = wdupHasKey(WDUP_WDG);
+    if (!w && !d) { toast("#" HEX_MAG " NO KEYS - SEE README#"); upRefreshCounts(); return; }
+
+    upJobs.clear();
+    String names[UP_MAX_JOBS];
+    for (int s = 0; s < 2; s++) {
+        WdService svc = s == 0 ? WDUP_WIGLE : WDUP_WDG;
+        if (!(s == 0 ? w : d)) continue;
+        int n = wdupCollect(svc, upMinBytes(), names, UP_MAX_JOBS);
+        for (int i = 0; i < n && (int)upJobs.size() < UP_MAX_JOBS; i++) upJobs.push_back({svc, names[i]});
+    }
+    upOk = upFail = 0;
+    upAuthBad[0] = upAuthBad[1] = false;
+    for (int k = 0; k < 9; k++) upLines[k] = "";
+    if (upJobs.empty()) { toast("#" HEX_YEL " NOTHING NEW TO UPLOAD#"); upRefreshCounts(); return; }
+
+    if (WiFi.status() == WL_CONNECTED) { upPhase = UP_CLOCK; upSince = millis(); wdupStartNtp(); return; }
+    netLoadCreds();
+    if (!netCredsOk) { upFinish("NO /loot/network.csv"); return; }
+    WiFi.disconnect();
+    WiFi.begin(netSsid, netPass[0] ? netPass : nullptr);
+    upPhase = UP_CONNECT;
+    upSince = millis();
+}
+
+static void upUpdateUi()
+{
+    size_t n = upJobs.size();
+    switch (upPhase) {
+    case UP_IDLE:    lv_label_set_text(upHead, "#" HEX_CYAN " UPLOAD#  #" HEX_DIM " PRESS U#"); break;
+    case UP_CONNECT: lv_label_set_text(upHead, "#" HEX_CYAN " JOINING WI-FI...#"); break;
+    case UP_CLOCK:   lv_label_set_text(upHead, "#" HEX_CYAN " SETTING CLOCK...#"); break;
+    case UP_SEND:    lv_label_set_text_fmt(upHead, "#" HEX_CYAN " UPLOADING# %u/%u", (unsigned)(upIdx + 1 > n ? n : upIdx + 1), (unsigned)n); break;
+    case UP_DONE:    lv_label_set_text_fmt(upHead, "#" HEX_GREEN " DONE# %d OK  #%s %d FAIL#", upOk, upFail ? HEX_MAG : HEX_DIM, upFail); break;
+    }
+    if (millis() < toastUntil) lv_label_set_text(upHead, toastText);
+
+    lv_label_set_text_fmt(upInfo,
+        "#" HEX_DIM " WIGLE#   %s\n"
+        "#" HEX_DIM " WDGWARS# %s\n"
+        "#" HEX_DIM " PENDING# W %d   D %d\n"
+        "#" HEX_DIM " WI-FI#   %s",
+        wdupHasKey(WDUP_WIGLE) ? "KEY SET" : "NO KEY",
+        wdupHasKey(WDUP_WDG) ? "KEY SET" : "NO KEY",
+        upPendW, upPendD,
+        WiFi.status() == WL_CONNECTED ? uiSafe(WiFi.SSID()).c_str() : "OFF");
+
+    String list;
+    for (int k = 0; k < 7; k++) { list += upLines[k]; list += "\n"; }   // 7 lines, some wrap to two
+    lv_label_set_text(upLogLabel, list.c_str());
+}
+
+static void upBuildUi()
+{
+    upScr = themeNewScreen();
+    themeAddBgLeft(upScr);
+
+    upHead = lv_label_create(upScr);
+    lv_label_set_recolor(upHead, true);
+    lv_obj_set_style_text_font(upHead, &lv_font_montserrat_20, 0);
+    lv_label_set_long_mode(upHead, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(upHead, COL_W);
+    lv_obj_align(upHead, LV_ALIGN_TOP_LEFT, 5, 4);
+
+    themeBar(upScr, 5, 31, 120, 2, C_CYAN, LV_OPA_COVER);
+    themeBar(upScr, 125, 31, 120, 1, C_MAG, LV_OPA_50);
+
+    upInfo = lv_label_create(upScr);
+    lv_label_set_recolor(upInfo, true);
+    lv_obj_set_style_text_font(upInfo, &lv_font_montserrat_16, 0);
+    lv_label_set_long_mode(upInfo, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(upInfo, COL_W);
+    lv_obj_align(upInfo, LV_ALIGN_TOP_LEFT, 5, 38);
+
+    lv_obj_t *hint = lv_label_create(upScr);
+    lv_label_set_recolor(hint, true);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(hint, COL_W);
+    lv_label_set_text(hint, "#" HEX_DIM " U / wheel press: upload new files#\n#" HEX_DIM " S: cancel   Backspace: leave#");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 5, -5);
+
+    themeDivider(upScr);
+
+    lv_obj_t *panel = lv_obj_create(upScr);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, MAP_W, MAP_H);
+    lv_obj_set_pos(panel, MAP_X, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(C_PANEL), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    upLogLabel = lv_label_create(panel);
+    lv_label_set_recolor(upLogLabel, true);
+    lv_obj_set_style_text_font(upLogLabel, &lv_font_montserrat_14, 0);
+    lv_label_set_long_mode(upLogLabel, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(upLogLabel, MAP_W - 12);
+    lv_obj_align(upLogLabel, LV_ALIGN_TOP_LEFT, 6, 6);
+}
+
+static void upEnter()
+{
+    if (!upScr) upBuildUi();
+    upPhase = UP_IDLE;
+    upJobs.clear();
+    for (int k = 0; k < 9; k++) upLines[k] = "";
+    wdupImportKeys();                // a key file dropped on the card is picked up on entry
+    upRefreshCounts();
+    lv_screen_load(upScr);
+    upUpdateUi();
+}
+
+static void upLeave() { upPhase = UP_IDLE; upJobs.clear(); }   // Wi-Fi stays as it is, like Settings
+
+static bool upBack() { return false; }
+
+static void upLoop(char c, int, bool press)
+{
+    if (c == 'u' || c == 'U' || c == '\n' || c == '\r' || press) upStart();
+    else if ((c == 's' || c == 'S') && upPhase != UP_IDLE && upPhase != UP_DONE) { upLog("#" HEX_YEL " cancelled#"); upFinish(nullptr); }
+
+    if (upPhase == UP_CONNECT) {
+        if (WiFi.status() == WL_CONNECTED) { upPhase = UP_CLOCK; upSince = millis(); wdupStartNtp(); }
+        else if (millis() - upSince > 20000) upFinish("WI-FI CONNECT FAILED");
+    } else if (upPhase == UP_CLOCK) {
+        if (!wdupClockOk() && millis() - upSince > 4000) upSetClockFromGps();   // NTP slow: use GPS time
+        if (wdupClockOk()) { upPhase = UP_SEND; upIdx = 0; }
+        else if (millis() - upSince > 12000) upFinish("NO CLOCK (NTP/GPS)");
+    } else if (upPhase == UP_SEND) {
+        if (upIdx >= upJobs.size()) {
+            upFinish(nullptr);
+        } else {
+            UpJob &j = upJobs[upIdx];
+            int si = j.svc == WDUP_WIGLE ? 0 : 1;
+            // "core-20261103-233215.csv" -> "core 2332": type plus HHMM, short enough to leave room for a reason.
+            String shortName = j.name;
+            int dash = shortName.indexOf('-');
+            int dot = shortName.lastIndexOf('.');
+            if (dash > 0 && dot > 4) shortName = shortName.substring(0, dash) + " " + shortName.substring(dot - 6, dot - 2);
+            String tag = String(j.svc == WDUP_WIGLE ? "W " : "D ") + shortName;
+            if (upAuthBad[si]) {
+                upFail++;
+            } else {
+                upUpdateUi();
+                lv_label_set_text(upLogLabel, (String("#" HEX_CYAN " sending...# ") + tag).c_str());
+                lv_timer_handler();   // paint before the upload blocks for a few seconds
+                String msg;
+                bool ok = wdupUpload(j.svc, j.name, msg);
+                if (ok) upOk++; else upFail++;
+                // A bad key or a rate limit won't get better with the next file: skip this service's rest.
+                if (!ok && (msg.indexOf("bad API") >= 0 || msg.indexOf("rate limit") >= 0)) upAuthBad[si] = true;
+                upLog(String(ok ? "#" HEX_GREEN " OK# " : "#" HEX_MAG " FAIL# ") + uiSafe(tag) + (ok ? "" : " " + uiSafe(msg)));
+            }
+            upIdx++;
+        }
+    }
+
+    static uint32_t lastUi = 0;
+    if (millis() - lastUi > 300) { lastUi = millis(); upUpdateUi(); }
+}
+
 // ---------- App registry: add a row here for each new function, and to a category below ----------
 
 // Must stay in the same order as APPS[] below - used to build the category index lists without
 // hardcoding positions twice.
 enum AppIdx {
     APP_WARDRIVE, APP_BLE_SCAN, APP_FOX_HUNT, APP_ROGUE_AP, APP_SUBGHZ_VIEW,
-    APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_SETTINGS
+    APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS
 };
 
 static const App APPS[] = {
@@ -3305,6 +3777,12 @@ static const App APPS[] = {
     {"MC CHAT", "LORA MESH MESSAGING",
      "A real MeshCore node - not just a listener. Advertises itself and sends/receives plain chat on the shared public channel, which real MeshCore nodes nearby can see and reply to. Transmits.",
      mcEnter, mcLeave, mcLoop, mcBack},
+    {"WD CORE", "COLLECT FROM C5 NODES",
+     "Receives Wi-Fi/BLE sightings from up to 20 ESP32-C5 Wardriver nodes over ESP-NOW (ch 6, unencrypted), adds this Pager's GPS and writes one merged WiGLE CSV. Needs GPS + SD.",
+     coreEnter, coreLeave, coreLoop, coreBack},
+    {"WD UPLOAD", "WIGLE + WDGWARS",
+     "Uploads finished wardrive, BLE and core CSVs to WiGLE and WDGWars over HTTPS, once each, using the Wi-Fi in /loot/network.csv. Put API keys in /loot text files; see the README.",
+     upEnter, upLeave, upLoop, upBack},
     {"SETTINGS", "DISPLAY + WI-FI",
      "Screen brightness, screen timeout, and a basic Wi-Fi connect/disconnect using /loot/network.csv. Brightness and timeout are saved across reboots.",
      settingsEnter, settingsLeave, settingsLoop, settingsBack},
@@ -3312,7 +3790,7 @@ static const App APPS[] = {
 static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 
 // Main menu categories. To add a function to a category, add its AppIdx to the matching array.
-static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_ROGUE_AP, APP_WIFI_CHANS, APP_NET_RECON, APP_PMKID_CAP};
+static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_ROGUE_AP, APP_WIFI_CHANS, APP_NET_RECON, APP_PMKID_CAP};
 static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_FOX_HUNT, APP_MC_CHAT};
 static const int CAT_RADIO_NFC[] = {APP_SUBGHZ_VIEW, APP_NFC_INSPECT};
 static const int CAT_SETTINGS[]  = {APP_SETTINGS};

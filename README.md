@@ -79,6 +79,28 @@ it as unreliable). Flashing over USB replaces Launcher.
 ## Apps
 
 - **Wardrive** — Wi-Fi + BLE + Meshtastic/MeshCore logger with a live Denver map. See "Logs and upload" below.
+- **WD Core** — the collecting end of a group of ESP32-C5 wardriving nodes. Receives each node's Wi-Fi
+  and BLE sightings over ESP-NOW (channel 6, unencrypted, up to 20 nodes), adds this Pager's GPS
+  position and writes one merged WiGLE CSV, `/loot/wardrive/core-<date>-<time>.csv`. It speaks the
+  node protocol of [justcallmekoko's ESP32DualBandWardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver)
+  (MIT): flash a C5 with that firmware in **Node** mode, with encryption **off**, and leave its Core
+  MAC empty or set it to the MAC shown on this screen. Other node firmwares (for example Biscuit
+  Node) use a different protocol and won't connect. The Core hands each node a slice of the channel
+  list, so more nodes means each covers fewer channels; the Pager itself doesn't scan, and it only
+  writes a record once it has a good GPS fix (earlier ones show under NOFIX). Positions are the
+  Pager's, not the node's. The node's security labels are translated to WiGLE's (`[WPA2-PSK-CCMP][ESS]`).
+  Radio is locked to channel 6 while it runs; don't use other Wi-Fi apps at the same time.
+  Wardrive stays the "solo" mode: open one or the other.
+- **WD Upload** — sends finished CSVs from `/loot/wardrive` to WiGLE and WDGWars over HTTPS, each file
+  once per service (tracked in `/loot/wardrive/uploaded.txt`). It joins the network in
+  `/loot/network.csv`, gets a clock from NTP (GPS time as fallback, TLS needs a valid date) and
+  verifies the server certificates. Press U (or the wheel) to start. Keys: create any of these
+  one-line text files in `/loot/` on the SD card; they're imported into the Pager's flash when you
+  open the app and then deleted from the card: `wigle_api_name.txt` and `wigle_api_token.txt` (the
+  API name and token from your WiGLE account page) and `wdg_key.txt` (your WDGWars API key). Keys
+  are stored unencrypted in flash, so don't use a key you can't afford to rotate. Files sent are
+  `wardrive-`, `ble-` and `core-` CSVs; mesh CSVs are a different format and are skipped. Not yet
+  tested against the live services at the time of writing.
 - **BLE Scan** — passive BLE scanner with a full-screen tracker alert (same heuristic and CSV as Wardrive's BLE logging, run on its own without Wi-Fi/mesh).
 - **Fox Hunt** — pick a Wi-Fi, BLE or mesh device from what's nearby (wheel to select, scrolls past 5;
   press to lock on), then track it on a radar screen: a sweep spins continuously as a "still searching"

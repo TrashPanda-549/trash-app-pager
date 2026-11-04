@@ -1,0 +1,348 @@
+#include "wdcore.h"
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include <esp_now.h>
+#include <esp_mac.h>
+#include <atomic>
+#include <string.h>
+
+// ---- wire format of the C5 Wardriver node protocol (see wdcore.h) ----
+static const uint8_t  ESPNOW_CHANNEL = 6;
+static const char     MAGIC[4] = {'E', 'N', 'O', 'W'};
+static const int      TEXT_MAX = 200;
+enum : uint8_t { MSG_CORE_REQUEST = 1, MSG_CORE_REPLY = 2, MSG_HEARTBEAT = 3, MSG_TEXT = 4, MSG_ADMIN = 5 };
+
+typedef struct __attribute__((packed)) {
+    char     magic[4];
+    uint8_t  type;
+    uint32_t counter;
+    uint16_t len;
+    char     text[TEXT_MAX + 1];
+} TextMsg;
+
+typedef struct __attribute__((packed)) {
+    char     magic[4];
+    uint8_t  type;
+    uint8_t  assignmentVersion;
+    uint8_t  nodeIndex;
+    uint8_t  nodeCount;
+    uint8_t  startChannelIdx;
+    uint8_t  endChannelIdx;
+} AdminMsg;
+
+// Same channel list the nodes use; a node's assignment is an index range into it.
+static const uint8_t SCAN_CHANNELS[] = {
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    36, 40, 44, 48, 52, 56, 60, 64,
+    100, 112, 116, 120, 124, 128, 132, 136, 140, 144,
+    149, 153, 157, 161, 165, 169, 173, 177
+};
+static const int NUM_CH = sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNELS[0]);
+
+static const uint32_t NODE_TIMEOUT_MS = 60000;
+
+// ---- receive queue: the Wi-Fi task writes, the app loop reads ----
+struct Pkt { uint8_t src[6]; uint8_t len; uint8_t data[250]; };
+static const int QN = 24;
+static Pkt qbuf[QN];
+static std::atomic<uint8_t>  qHead{0}, qTail{0};
+static std::atomic<uint32_t> dropped{0};
+
+static void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
+{
+    if (!info || !data || len < 5 || len > 250 || memcmp(data, MAGIC, 4) != 0) return;
+    uint8_t h = qHead.load(), n = (h + 1) % QN;
+    if (n == qTail.load()) { dropped++; return; }
+    memcpy(qbuf[h].src, info->src_addr, 6);
+    qbuf[h].len = (uint8_t)len;
+    memcpy(qbuf[h].data, data, len);
+    qHead.store(n);
+}
+
+// ---- node table ----
+struct Node {
+    bool     active;
+    uint8_t  mac[6];
+    uint32_t lastMs;
+    uint32_t records;
+    uint8_t  startIdx, endIdx, adminVersionSent;
+    bool     dirty;
+};
+static const size_t TEXT_OFFSET = 11;       // magic 4 + type 1 + counter 4 + len 2
+static uint32_t cReq, cHb, cText, cTextBad, cOther;
+static char     lastBad[48];
+static Node    nodes[WDCORE_MAX_NODES];
+static uint8_t assignmentVersion = 0;
+static bool    running = false;
+static uint32_t lastStaleCheck = 0;
+
+static int activeCount()
+{
+    int n = 0;
+    for (auto &nd : nodes) if (nd.active) n++;
+    return n;
+}
+
+static int findNode(const uint8_t *mac)
+{
+    for (int i = 0; i < WDCORE_MAX_NODES; i++)
+        if (nodes[i].active && memcmp(nodes[i].mac, mac, 6) == 0) return i;
+    return -1;
+}
+
+static bool ensurePeer(const uint8_t *mac)
+{
+    if (esp_now_is_peer_exist(mac)) return true;
+    esp_now_peer_info_t p = {};
+    memcpy(p.peer_addr, mac, 6);
+    p.channel = 0;      // follow the home channel
+    p.encrypt = false;
+    return esp_now_add_peer(&p) == ESP_OK;
+}
+
+// Splits the channel list evenly across the active nodes, in table order.
+static void topologyChanged()
+{
+    if (++assignmentVersion == 0) assignmentVersion = 1;
+    int n = activeCount();
+    if (n == 0) return;
+    int k = 0;
+    for (auto &nd : nodes) {
+        if (!nd.active) continue;
+        nd.startIdx = (uint8_t)((k * NUM_CH) / n);
+        nd.endIdx   = (uint8_t)((((k + 1) * NUM_CH) / n) - 1);
+        nd.dirty    = true;
+        k++;
+    }
+}
+
+// Returns the node's slot, adding it if there's room; -1 when the table is full.
+static int touchNode(const uint8_t *mac, bool &isNew)
+{
+    isNew = false;
+    int i = findNode(mac);
+    if (i >= 0) { nodes[i].lastMs = millis(); return i; }
+    for (i = 0; i < WDCORE_MAX_NODES; i++) {
+        if (nodes[i].active) continue;
+        memset(&nodes[i], 0, sizeof(Node));
+        nodes[i].active = true;
+        memcpy(nodes[i].mac, mac, 6);
+        nodes[i].lastMs = millis();
+        nodes[i].endIdx = NUM_CH - 1;
+        nodes[i].dirty  = true;
+        isNew = true;
+        return i;
+    }
+    return -1;
+}
+
+// Counts what happened to every unicast we send: queued, delivered (node ACKed), or not delivered.
+static uint32_t txQueued, txOk, txFail, txErr;
+static esp_err_t lastTxErr;
+static void onSend(const void *, esp_now_send_status_t st)
+{
+    if (st == ESP_NOW_SEND_SUCCESS) txOk++; else txFail++;
+}
+static void sendTo(const uint8_t *mac, const void *msg, size_t len)
+{
+    esp_err_t e = ensurePeer(mac) ? esp_now_send(mac, (const uint8_t *)msg, len) : ESP_ERR_ESPNOW_FULL;
+    if (e == ESP_OK) txQueued++; else { txErr++; lastTxErr = e; }
+}
+
+static void sendReply(const uint8_t *mac)
+{
+    TextMsg m = {};
+    memcpy(m.magic, MAGIC, 4);
+    m.type = MSG_CORE_REPLY;
+    sendTo(mac, &m, sizeof(m));
+}
+
+static void sendAdmin(int slot)
+{
+    Node &nd = nodes[slot];
+    AdminMsg m = {};
+    memcpy(m.magic, MAGIC, 4);
+    m.type = MSG_ADMIN;
+    m.assignmentVersion = assignmentVersion;
+    m.nodeIndex = 0;
+    int k = 0;
+    for (int i = 0; i < slot; i++) if (nodes[i].active) k++;
+    m.nodeIndex = (uint8_t)k;
+    m.nodeCount = (uint8_t)activeCount();
+    m.startChannelIdx = nd.startIdx;
+    m.endChannelIdx = nd.endIdx;
+    uint32_t before = txQueued;
+    sendTo(nd.mac, &m, sizeof(m));
+    if (txQueued != before) {
+        nd.adminVersionSent = assignmentVersion;
+        nd.dirty = false;
+    }
+}
+
+static void removeStale()
+{
+    bool changed = false;
+    uint32_t now = millis();
+    for (auto &nd : nodes) {
+        if (nd.active && (uint32_t)(now - nd.lastMs) > NODE_TIMEOUT_MS) {
+            esp_now_del_peer(nd.mac);
+            memset(&nd, 0, sizeof(Node));
+            changed = true;
+        }
+    }
+    if (changed) topologyChanged();
+}
+
+// "BSSID,SSID,security,channel,RSSI,W" (or B for BLE). Parsed from the right so an SSID containing
+// commas still comes through; a BLE row has an empty SSID.
+static bool parseLine(const char *text, size_t n, WdRecord &out)
+{
+    char buf[TEXT_MAX + 1];
+    if (n > TEXT_MAX) n = TEXT_MAX;
+    memcpy(buf, text, n);
+    buf[n] = 0;
+    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+
+    char *c1 = strchr(buf, ',');
+    if (!c1) return false;
+    char *c[4];                         // the last four commas, c[3] is the final one
+    char *p = buf + n;
+    for (int k = 3; k >= 0; k--) {
+        while (p > buf && *p != ',') p--;
+        if (*p != ',') return false;
+        c[k] = p;
+        p--;
+        if (p < buf) { if (k) return false; }
+    }
+    if (c[0] <= c1) return false;       // fewer than the 5 commas a record has
+
+    *c1 = 0; c[0][0] = 0; c[1][0] = 0; c[2][0] = 0; c[3][0] = 0;
+    unsigned b[6];
+    if (sscanf(buf, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return false;
+    for (int i = 0; i < 6; i++) out.bssid[i] = (uint8_t)b[i];
+    snprintf(out.ssid, sizeof(out.ssid), "%s", c1 + 1);
+    snprintf(out.security, sizeof(out.security), "%s", c[0] + 1);
+    out.channel = atoi(c[1] + 1);
+    out.rssi    = atoi(c[2] + 1);
+    out.ble     = c[3][1] == 'B';
+    return true;
+}
+
+// ---- public ----
+bool wdcoreBegin()
+{
+    if (running) return true;
+    WiFi.scanDelete();
+    WiFi.disconnect();
+    delay(50);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_wifi_set_promiscuous(true);                 // required before the channel can be forced
+    esp_err_t e = esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+    if (e != ESP_OK) return false;
+    if (esp_now_init() != ESP_OK) return false;
+    memset(nodes, 0, sizeof(nodes));
+    qHead = 0; qTail = 0; dropped = 0;
+    cReq = cHb = cText = cTextBad = cOther = 0;
+    lastBad[0] = 0;
+    assignmentVersion = 0;
+    lastStaleCheck = millis();
+    esp_now_register_recv_cb(onRecv);
+    esp_now_register_send_cb((esp_now_send_cb_t)onSend);   // only the status argument is read
+    txQueued = txOk = txFail = txErr = 0;
+    running = true;
+    return true;
+}
+
+void wdcoreEnd()
+{
+    if (!running) return;
+    esp_now_unregister_recv_cb();
+    esp_now_deinit();
+    memset(nodes, 0, sizeof(nodes));
+    running = false;
+}
+
+bool wdcoreRunning() { return running; }
+
+bool wdcorePoll(WdRecord &out)
+{
+    if (!running) return false;
+    uint32_t now = millis();
+    if (now - lastStaleCheck > 2000) { lastStaleCheck = now; removeStale(); }
+
+    while (qTail.load() != qHead.load()) {
+        uint8_t t = qTail.load();
+        Pkt &p = qbuf[t];
+        bool isNew = false, haveRecord = false;
+        const uint8_t type = p.data[4];
+
+        if ((type == MSG_CORE_REQUEST || type == MSG_HEARTBEAT) && p.len >= (int)sizeof(TextMsg)) {
+            int s = touchNode(p.src, isNew);
+            if (type == MSG_CORE_REQUEST) sendReply(p.src);
+            if (s >= 0) {
+                if (isNew) topologyChanged();
+                if (nodes[s].dirty) sendAdmin(s);
+            }
+            if (type == MSG_CORE_REQUEST) cReq++; else cHb++;
+        } else if (type == MSG_TEXT && p.len > TEXT_OFFSET) {
+            cText++;
+            // Trust the bytes that actually arrived, not just the declared length or the full struct size.
+            const TextMsg *m = (const TextMsg *)p.data;
+            size_t avail = p.len - TEXT_OFFSET;
+            size_t n = m->len < avail ? m->len : avail;
+            int s = findNode(p.src);
+            if (s >= 0) nodes[s].lastMs = now;      // a node that only talks stays alive
+            if (n <= TEXT_MAX && parseLine(m->text, n, out)) {
+                memcpy(out.nodeMac, p.src, 6);
+                if (s >= 0) nodes[s].records++;
+                haveRecord = true;
+            } else {
+                cTextBad++;
+                snprintf(lastBad, sizeof(lastBad), "%.*s", (int)(n < sizeof(lastBad) - 1 ? n : sizeof(lastBad) - 1), m->text);
+            }
+        } else {
+            cOther++;
+        }
+        qTail.store((t + 1) % QN);
+        if (haveRecord) return true;                // the rest of the queue waits for the next call
+    }
+    return false;
+}
+
+int wdcoreNodeCount() { return activeCount(); }
+
+bool wdcoreNode(int activeIndex, WdNodeInfo &out)
+{
+    int k = 0;
+    for (auto &nd : nodes) {
+        if (!nd.active) continue;
+        if (k++ != activeIndex) continue;
+        memcpy(out.mac, nd.mac, 6);
+        out.startCh = SCAN_CHANNELS[nd.startIdx < NUM_CH ? nd.startIdx : 0];
+        out.endCh   = SCAN_CHANNELS[nd.endIdx < NUM_CH ? nd.endIdx : NUM_CH - 1];
+        out.ageSec  = (millis() - nd.lastMs) / 1000;
+        out.records = nd.records;
+        return true;
+    }
+    return false;
+}
+
+void wdcoreMac(char out[18])
+{
+    uint8_t m[6] = {0};
+    esp_read_mac(m, ESP_MAC_WIFI_STA);
+    snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+uint32_t wdcoreDropped() { return dropped.load(); }
+
+void wdcoreTxStats(uint32_t &queued, uint32_t &ok, uint32_t &fail, uint32_t &err, int &lastErr)
+{
+    queued = txQueued; ok = txOk; fail = txFail; err = txErr; lastErr = (int)lastTxErr;
+}
+
+void wdcoreStats(uint32_t &req, uint32_t &hb, uint32_t &text, uint32_t &bad, uint32_t &other, const char *&lastBadText)
+{
+    req = cReq; hb = cHb; text = cText; bad = cTextBad; other = cOther; lastBadText = lastBad;
+}
