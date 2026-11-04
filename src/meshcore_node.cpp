@@ -41,6 +41,8 @@ static const int      OUTQ_N          = 4;                                  // d
 static const uint32_t AUTO_ADVERT_MS  = 30UL * 60UL * 1000UL;               // advertise every 30 minutes
 static const char    *CONTACTS_FILE   = "/loot/mesh_contacts.bin";
 static const char    *CONTACTS_TMP    = "/loot/mesh_contacts.tmp";
+static const char    *DMS_FILE        = "/loot/mesh_dms.bin";   // DM history: conversations by public key
+static const char    *DMS_TMP         = "/loot/mesh_dms.tmp";
 
 // Contact record in the saved file. Plain fixed-size fields, so a version change in the library's own
 // struct can't make the file unreadable.
@@ -85,6 +87,7 @@ public:
     volatile bool newDm = false;
     char          dmFrom[32];
     bool          contactsDirty = false;
+    bool          dmsDirty = false;         // DM history changed since it was last saved
     uint32_t      rxAdvert = 0, rxDm = 0, rxGroup = 0, rxOther = 0;   // packets heard, by type
 
     McMesh(mesh::Radio &radio, StdRNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables)
@@ -155,6 +158,7 @@ public:
         strncpy(m.text, text, sizeof(m.text) - 1);
         m.text[sizeof(m.text) - 1] = 0;
         c->lastMs = millis();
+        dmsDirty = true;
         return m.id;
     }
 
@@ -162,7 +166,7 @@ public:
         Conv *c = convFor(slot, false);
         if (!c) return;
         for (int i = 0; i < c->count; i++)
-            if (c->msgs[i].id == id) { c->msgs[i].status = status; return; }
+            if (c->msgs[i].id == id) { c->msgs[i].status = status; dmsDirty = true; return; }
     }
 
     // ---- outbox: one message in flight, a short queue behind it ----
@@ -228,6 +232,76 @@ public:
         SD.remove(CONTACTS_FILE);
         SD.rename(CONTACTS_TMP, CONTACTS_FILE);
         contactsDirty = false;
+    }
+
+    // ---- saved DM history: conversations keyed by public key (slots can change between boots), oldest
+    // conversation first so that loading in file order rebuilds the newest-first listing ----
+    void saveDms() {
+        SD.mkdir("/loot");
+        SD.remove(DMS_TMP);
+        File f = SD.open(DMS_TMP, FILE_WRITE);
+        if (!f) return;
+        uint16_t count = 0;
+        f.write((const uint8_t *)"MDM1", 4);
+        f.write((const uint8_t *)&count, 2);   // patched below
+        bool done[CONTACT_SLOTS];
+        memset(done, 0, sizeof(done));
+        for (;;) {
+            int best = -1;
+            for (int i = 0; i < CONTACT_SLOTS; i++) {
+                Conv *c = convs[i];
+                if (!c || c->count == 0 || done[i]) continue;
+                if (best < 0 || c->lastMs < convs[best]->lastMs) best = i;
+            }
+            if (best < 0) break;
+            done[best] = true;
+            ContactInfo ci;
+            if (!getContactByIdx(best, ci) || ci.type == ADV_TYPE_NONE) continue;
+            Conv *c = convs[best];
+            f.write(ci.id.pub_key, PUB_KEY_SIZE);
+            f.write(&c->count, 1);
+            f.write(&c->unread, 1);
+            for (int i = 0; i < c->count; i++) {
+                uint8_t out = c->msgs[i].out ? 1 : 0;
+                uint8_t st = c->msgs[i].status == MCDM_SENDING ? MCDM_FAILED : c->msgs[i].status;   // never delivered if we stopped
+                f.write(&out, 1);
+                f.write(&st, 1);
+                f.write((const uint8_t *)c->msgs[i].text, sizeof(c->msgs[i].text));
+            }
+            count++;
+        }
+        f.seek(4);
+        f.write((const uint8_t *)&count, 2);
+        f.close();
+        SD.remove(DMS_FILE);
+        SD.rename(DMS_TMP, DMS_FILE);
+        dmsDirty = false;
+    }
+
+    void loadDms() {
+        File f = SD.open(DMS_FILE, FILE_READ);
+        if (!f) return;
+        char magic[4];
+        uint16_t count = 0;
+        if (f.read((uint8_t *)magic, 4) != 4 || memcmp(magic, "MDM1", 4) != 0 || f.read((uint8_t *)&count, 2) != 2) { f.close(); return; }
+        for (uint16_t k = 0; k < count; k++) {
+            uint8_t pub[PUB_KEY_SIZE], n = 0, unread = 0;
+            if (f.read(pub, PUB_KEY_SIZE) != PUB_KEY_SIZE || f.read(&n, 1) != 1 || f.read(&unread, 1) != 1) break;
+            if (n > DM_KEEP) break;   // not a file we wrote
+            int slot = slotOfPub(pub);   // -1 if that node isn't in the saved contacts any more: skip its messages
+            Conv *c = slot >= 0 ? convFor(slot, true) : nullptr;
+            for (int i = 0; i < n; i++) {
+                uint8_t out = 0, st = 0;
+                char text[112];
+                if (f.read(&out, 1) != 1 || f.read(&st, 1) != 1 || f.read((uint8_t *)text, sizeof(text)) != sizeof(text)) { f.close(); dmsDirty = false; return; }
+                if (!c) continue;
+                text[sizeof(text) - 1] = 0;
+                pushMsg(slot, out != 0, st, text);
+            }
+            if (c) { c->unread = unread; c->lastMs = 1 + k; }   // file order is oldest first
+        }
+        f.close();
+        dmsDirty = false;   // what we just loaded is what is on the card
     }
 
     void loadContacts() {
@@ -298,6 +372,7 @@ protected:
         pushMsg(s, false, MCDM_RECEIVED, text);
         Conv *c = convFor(s, false);
         if (c && c->unread < 99) c->unread++;
+        dmsDirty = true;
         strncpy(dmFrom, contact.name, sizeof(dmFrom) - 1);
         dmFrom[sizeof(dmFrom) - 1] = 0;
         newDm = true;
@@ -362,6 +437,8 @@ static uint32_t        lastSignalMs  = 0;   // 0 = nothing heard yet this sessio
 static uint32_t        lastAdvertMs  = 0;   // 0 = no advert sent yet this session
 static uint32_t        lastContactSaveMs = 0;
 static uint32_t        lastTimeSaveMs    = 0;
+static uint32_t        lastDmSaveMs      = 0;
+static uint32_t        leftMs            = 0;   // millis() when MC Chat was last left; 0 = not yet this boot
 
 static CustomSX1262         *mcRadioModule = nullptr;
 static CustomSX1262Wrapper  *mcRadioDriver = nullptr;
@@ -421,6 +498,7 @@ void mcnBegin()
     mcMesh->joinChannel(chanName, chanPsk);
 
     mcMesh->loadContacts();   // the nodes heard in earlier sessions
+    mcMesh->loadDms();        // and the conversations with them
 }
 
 void mcnEnter()
@@ -440,7 +518,7 @@ void mcnEnter()
 
     lastRecvCount = mcRadioDriver->getPacketsRecv();
     lastSignalMs = 0;   // clean slate each time the screen opens
-    lastContactSaveMs = lastTimeSaveMs = millis();
+    lastContactSaveMs = lastTimeSaveMs = lastDmSaveMs = millis();
 
     active = true;
     mcnSendAdvert();
@@ -450,9 +528,11 @@ void mcnLeave()
 {
     if (!active) return;
     mcMesh->saveContacts();
+    mcMesh->saveDms();
     saveClock();
     mcRadioModule->sleep(false);
     active = false;
+    leftMs = millis() ? millis() : 1;
 }
 
 bool mcnActive() { return active; }
@@ -467,6 +547,7 @@ void mcnLoop()
     uint32_t now = millis();
     if (now - lastAdvertMs >= AUTO_ADVERT_MS) mcnSendAdvert();
     if (mcMesh->contactsDirty && now - lastContactSaveMs > 60000) { mcMesh->saveContacts(); lastContactSaveMs = now; }
+    if (mcMesh->dmsDirty && now - lastDmSaveMs > 60000) { mcMesh->saveDms(); lastDmSaveMs = now; }
     if (now - lastTimeSaveMs > 600000) saveClock();
 
     uint32_t n = mcRadioDriver->getPacketsRecv();
@@ -518,7 +599,7 @@ int mcnLastAdvertAgoSec() { return (active && lastAdvertMs) ? (int)((millis() - 
 // ---- nodes heard ----
 int mcnContactsMax() { return MAX_CONTACTS; }
 
-int mcnNodeList(int *slots, int max)
+int mcnNodeList(int *slots, int max, int filter)
 {
     if (!mcMesh) return 0;
     if (max > CONTACT_SLOTS) max = CONTACT_SLOTS;
@@ -527,9 +608,11 @@ int mcnNodeList(int *slots, int max)
     for (int i = 0; i < total && n < max; i++) {
         ContactInfo c;
         if (!mcMesh->getContactByIdx(i, c) || c.type == ADV_TYPE_NONE) continue;
-        int j = n++;   // insertion sort, newest (largest lastmod) first
-        while (j > 0 && mod[j - 1] < c.lastmod) { mod[j] = mod[j - 1]; slots[j] = slots[j - 1]; j--; }
-        mod[j] = c.lastmod;
+        if (!mcMatchesFilter(filter, c.type, c.isFav())) continue;
+        uint32_t key = c.lastmod + (c.isFav() ? 0x80000000u : 0);   // favorites first, then newest
+        int j = n++;   // insertion sort, largest key first
+        while (j > 0 && mod[j - 1] < key) { mod[j] = mod[j - 1]; slots[j] = slots[j - 1]; j--; }
+        mod[j] = key;
         slots[j] = i;
     }
     return n;
@@ -542,6 +625,7 @@ bool mcnNodeInfo(int slot, McNodeInfo &out)
     memset(&out, 0, sizeof(out));
     strncpy(out.name, c.name, sizeof(out.name) - 1);
     out.type = c.type;
+    out.fav = c.isFav();
     const McMesh::Heard &h = mcMesh->heard[slot];
     out.hops = h.valid ? h.hops : 255;
     out.rssi = h.valid ? h.rssi : 0;
@@ -610,8 +694,18 @@ int mcnUnreadTotal()
 void mcnMarkRead(int slot)
 {
     McMesh::Conv *c = mcMesh ? mcMesh->convFor(slot, false) : nullptr;
-    if (c) c->unread = 0;
+    if (c && c->unread) { c->unread = 0; mcMesh->dmsDirty = true; }
 }
+
+void mcnToggleFav(int slot)
+{
+    ContactInfo *c = mcMesh ? mcMesh->contactAt(slot) : nullptr;
+    if (!c) return;
+    c->flags ^= 0x01;   // the library's own favorite bit, saved with the contact
+    mcMesh->contactsDirty = true;
+}
+
+int mcnAwaySec() { return active ? 0 : (int)((millis() - leftMs) / 1000); }
 
 bool mcnPollDm(char *fromName, size_t n)
 {

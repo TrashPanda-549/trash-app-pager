@@ -55,3 +55,50 @@ static inline uint32_t mcStartTime(uint32_t volatileNow, uint32_t savedLast)
 {
     return savedLast >= volatileNow ? savedLast + 1 : volatileNow;
 }
+
+// ---- NODES filter ----
+enum McFilter { MCF_ALL = 0, MCF_FAV = 1, MCF_CHAT = 2, MCF_RPT = 3, MCF_COUNT = 4 };
+
+static inline const char *mcFilterName(int f)
+{
+    switch (f) {
+    case MCF_FAV:  return "FAVORITES";
+    case MCF_CHAT: return "CHAT NODES";
+    case MCF_RPT:  return "REPEATERS";
+    default:       return "ALL";
+    }
+}
+
+static inline bool mcMatchesFilter(int f, uint8_t type, bool fav)
+{
+    switch (f) {
+    case MCF_FAV:  return fav;
+    case MCF_CHAT: return type == 1;
+    case MCF_RPT:  return type == 2;
+    default:       return true;
+    }
+}
+
+static inline int mcNextFilter(int f) { return (f + 1) % MCF_COUNT; }
+
+// ---- main-menu note about MeshCore ----
+// The Pager only hears MeshCore while MC Chat is open, so direct messages sent at other times are missed. The
+// menu says so once the radio has been off a while, and unread messages take priority. Returns 0 for no note,
+// 1 for a warning, 2 for unread messages; the text goes in out.
+static inline int mcMenuNote(int unread, uint32_t awaySec, int knownNodes, char *out, size_t n)
+{
+    if (n) out[0] = 0;
+    if (unread > 0) {
+        snprintf(out, n, "%d UNREAD DM%s - OPEN MC CHAT", unread, unread == 1 ? "" : "S");
+        return 2;
+    }
+    if (knownNodes > 0 && awaySec >= 600) {
+        char age[12];
+        if (awaySec < 3600) snprintf(age, sizeof(age), "%um", (unsigned)(awaySec / 60));
+        else if (awaySec < 86400) snprintf(age, sizeof(age), "%uh", (unsigned)(awaySec / 3600));
+        else snprintf(age, sizeof(age), "%ud", (unsigned)(awaySec / 86400));
+        snprintf(out, n, "MESHCORE OFF FOR %s - DMS SENT MEANWHILE ARE MISSED", age);
+        return 1;
+    }
+    return 0;
+}

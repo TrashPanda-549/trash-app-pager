@@ -3521,6 +3521,7 @@ static lv_obj_t *mcSigCheck;
 static lv_obj_t *mcRowBox[5], *mcRowBar[5], *mcRowText[5];
 static String    mcLines[6];
 static int       mcTab = MCT_CHAT, mcLevel = 0, mcSel = 0, mcDmSlot = -1;
+static int       mcFilter = 0;                // NODES filter, an McFilter (all / favorites / chat / repeaters)
 static int       mcList[40], mcListN = 0;     // contact slots shown in the NODES or DMS list
 static uint32_t  mcClockSetMs = 0;
 
@@ -3559,7 +3560,7 @@ static const char *mcTypeFull(uint8_t t)
 
 static void mcRefreshList()
 {
-    mcListN = mcTab == MCT_NODES ? mcnNodeList(mcList, 40) : (mcTab == MCT_DMS ? mcnConvList(mcList, 40) : 0);
+    mcListN = mcTab == MCT_NODES ? mcnNodeList(mcList, 40, mcFilter) : (mcTab == MCT_DMS ? mcnConvList(mcList, 40) : 0);
     if (mcSel >= mcListN) mcSel = mcListN ? mcListN - 1 : 0;
 }
 
@@ -3644,13 +3645,16 @@ static void mcUpdateUi()
                     mcClip(ni.name, nm, 17);
                     int un = mcnUnread(mcList[idx]);
                     String extra = (dms && un > 0) ? String("  (") + un + ")" : String("");
-                    lv_label_set_text_fmt(mcRowText[r], "#%06X %s %s%s#", sel ? C_TEXT : C_DIM, mcTypeName(ni.type), uiSafe(String(nm)).c_str(), extra.c_str());
+                    lv_label_set_text_fmt(mcRowText[r], "#%06X %c%s %s%s#", sel ? C_TEXT : C_DIM, ni.fav ? '*' : ' ', mcTypeName(ni.type), uiSafe(String(nm)).c_str(), extra.c_str());
                 } else lv_label_set_text(mcRowText[r], "");
             } else lv_label_set_text(mcRowText[r], "");
             lv_obj_set_style_bg_opa(mcRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(mcRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         }
-        if (mcListN == 0) {
+        if (mcListN == 0 && nodes && mcFilter != MCF_ALL) {
+            String t = String("#" HEX_YEL " NO MATCHES#\n\nNo nodes under the filter ") + mcFilterName(mcFilter) + ". Press T to change it.";
+            lv_label_set_text(mcDetail, t.c_str());
+        } else if (mcListN == 0) {
             lv_label_set_text(mcDetail, nodes
                 ? "#" HEX_YEL " NO NODES YET#\n\nA node shows up here once it advertises. Ask the other device to send an advert (flood) while you are close. Yours goes out when you open this app and every 30 minutes; the ME tab sends one now."
                 : "#" HEX_YEL " NO CONVERSATIONS#\n\nOpen a node in NODES and press to start a direct message.");
@@ -3664,8 +3668,8 @@ static void mcUpdateUi()
                     if (ni.hops == 255) snprintf(hops, sizeof(hops), "-"); else snprintf(hops, sizeof(hops), "%u", (unsigned)ni.hops);
                     lv_label_set_text_fmt(mcDetail,
                         "#" HEX_CYAN " %s#\n#" HEX_DIM " TYPE# %s\n#" HEX_DIM " ID# %s\n#" HEX_DIM " HOPS# %s   #" HEX_DIM " SIGNAL# %d dB\n"
-                        "#" HEX_DIM " HEARD# %s ago\n#" HEX_DIM " POSITION# %s\n\n#" HEX_DIM " %s#",
-                        uiSafe(String(ni.name)).c_str(), mcTypeFull(ni.type), ni.idHex, hops, (int)ni.rssi, age, pos,
+                        "#" HEX_DIM " HEARD# %s ago\n#" HEX_DIM " POSITION# %s\n#" HEX_DIM " FILTER# %s\n\n#" HEX_DIM " %s#",
+                        uiSafe(String(ni.name)).c_str(), mcTypeFull(ni.type), ni.idHex, hops, (int)ni.rssi, age, pos, mcFilterName(mcFilter),
                         mcCanDm(ni.type) ? "PRESS TO MESSAGE" : "NOT A CHAT NODE - NO DMS");
                 } else {   // DMS: the last few messages of the selected conversation
                     String log = String("#" HEX_CYAN " ") + uiSafe(String(ni.name)) + "#\n";
@@ -3702,7 +3706,7 @@ static void mcUpdateUi()
     if (dm)                       hint = "TYPE   ENTER SENDS   BACK = LIST";
     else if (mcLevel == 0)        hint = me ? "PRESS = ADVERTISE   WHEEL = TAB" : "WHEEL = TAB   PRESS / TYPE = ENTER";
     else if (chat)                hint = "TYPE   ENTER SENDS   BACKSPACE DELETES";
-    else if (nodes)               hint = "WHEEL SELECT   PRESS = MESSAGE   BACK";
+    else if (nodes)               hint = "WHEEL  PRESS=DM  F=FAV  T=FILTER";
     else                          hint = "WHEEL SELECT   PRESS = OPEN   BACK";
     lv_label_set_text(mcHint, millis() < toastUntil ? toastText : hint);
     lv_obj_set_style_line_color(mcSigCheck, lv_color_hex(mcnSignalRecent() ? C_GREEN : C_DIM), 0);
@@ -3843,6 +3847,15 @@ static void mcLoop(char c, int wheel, bool press)
                 }
             }
         } else {   // NODES or DMS: a list
+            if (mcTab == MCT_NODES && (c == 'f' || c == 'F')) {   // favorite on/off for the selected node
+                mcRefreshList();
+                McNodeInfo fn;
+                if (mcListN && mcnNodeInfo(mcList[mcSel], fn)) {
+                    mcnToggleFav(mcList[mcSel]);
+                    toast(fn.fav ? "#" HEX_DIM " FAVORITE OFF#" : "#" HEX_GREEN " FAVORITE ON#");
+                }
+            }
+            if (mcTab == MCT_NODES && (c == 't' || c == 'T')) { mcFilter = mcNextFilter(mcFilter); mcSel = 0; }   // all -> favorites -> chat -> repeaters
             mcRefreshList();
             if (wheel && mcListN) mcSel = ((mcSel + wheel) % mcListN + mcListN) % mcListN;
             if (activate && mcListN) {
@@ -4447,7 +4460,7 @@ static const HelpPage HELP_PAGES[] = {
     {"SUBGHZ VIEW",
      "Spectrum waterfall.\nB cycles the band:\n902-928, 433-435,\nwideband.\nEnergy detection only,\nnothing is sent."},
     {"MC CHAT",
-     "Tabs: CHAT NODES DMS ME\nWheel: change tab\nPress: go in\nNODES: press = DM\nME: press = advert\nBackspace: back a step\nThis app transmits."},
+     "Tabs: CHAT NODES DMS ME\nWheel: change tab\nPress: go in\nNODES: press = DM\nNODES: F fav, T filter\nME: press = advert\nBackspace: back a step\nThis app transmits."},
     {"SETTINGS",
      "Wheel selects; press\nedits.\nWI-FI: pick a network;\nknown ones auto-join\nfrom the menu.\nTHEME: pick from a list;\nthe Pager restarts."},
 };
@@ -4825,6 +4838,17 @@ void loop()
         if (fixGood()) snprintf(gps, sizeof(gps), "FIX %u", sats);
         else if (instance.gps.location.isValid()) snprintf(gps, sizeof(gps), "WEAK %u", sats);
         else snprintf(gps, sizeof(gps), "NO FIX");
+        {   // a line on the menu about MeshCore: unread DMs, or a warning that it hasn't been listening
+            static uint32_t noteMs = 0;
+            if (millis() - noteMs > 1000) {
+                noteMs = millis();
+                int tmp[40];
+                char txt[80], marked[120];
+                int sev = mcMenuNote(mcnUnreadTotal(), (uint32_t)mcnAwaySec(), mcnNodeList(tmp, 40), txt, sizeof(txt));
+                if (sev) snprintf(marked, sizeof(marked), "#%s %s#", sev == 2 ? HEX_RED : HEX_YEL, txt); else marked[0] = 0;
+                menuSetNote(marked);
+            }
+        }
         int pick = menuLoop(c, wheel, press, gps, sdOk, battPct, battCharging);
         if (pick >= 0) {
             activeApp = pick;

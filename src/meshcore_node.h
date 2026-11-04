@@ -27,6 +27,7 @@ struct McNodeInfo {
     uint8_t  hops;       // hops the last advert took to reach us; 255 = not heard this session
     int8_t   rssi;       // signal of that advert; 0 when not heard this session
     uint32_t ageSec;     // seconds since the node was last heard
+    bool     fav;        // marked as a favorite (kept across reboots)
     bool     hasLoc;     // the node shares a position
     double   lat, lon;
     char     idHex[13];  // first 6 bytes of the public key
@@ -56,7 +57,10 @@ int         mcnAutoAdvertInSec();       // seconds until the next automatic adve
 int         mcnLastAdvertAgoSec();      // seconds since our last advert; -1 if none yet this session
 
 // ---- nodes heard advertising ----
-int         mcnNodeList(int *slots, int max);   // known nodes, most recently heard first; returns the count
+// Known nodes, favorites first then most recently heard; returns the count. filter is an McFilter from mc_util.h
+// (0 = all, 1 = favorites, 2 = chat nodes, 3 = repeaters).
+int         mcnNodeList(int *slots, int max, int filter = 0);
+void        mcnToggleFav(int slot);
 bool        mcnNodeInfo(int slot, McNodeInfo &out);
 int         mcnContactsMax();                   // capacity of the contact table
 
@@ -69,6 +73,9 @@ int         mcnUnread(int slot);
 int         mcnUnreadTotal();
 void        mcnMarkRead(int slot);
 bool        mcnPollDm(char *fromName, size_t n);           // true once per incoming DM, for a notification
+// Seconds since the radio was last listening for MeshCore (0 while MC Chat is open; since boot if it never was).
+// Direct messages sent to the Pager in that time were missed.
+int         mcnAwaySec();
 
 // ---- what the radio has heard, by packet type (for diagnosing why a node or DM isn't showing up) ----
 void        mcnRxCounts(uint32_t &adverts, uint32_t &directMsgs, uint32_t &channel, uint32_t &other);

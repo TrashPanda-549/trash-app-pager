@@ -13,6 +13,9 @@ struct MenuCategory {
 
 void menuBuild(const App *apps, int appCount, const MenuCategory *cats, int catCount);
 void menuShow();   // loads the menu screen at whatever level/selection it was last left on
+// Shows a short recolour-markup note on the detail panel (e.g. unread messages, or MeshCore not listening); an empty
+// string clears it. Cheap to call every second.
+void menuSetNote(const char *recolorText);
 // Call every pass of loop() while the menu is showing. gps is a short status such as "FIX".
 // Returns the index (into `apps`) of the app to open, or -1.
 // battPct is the battery charge in percent (-1 = unknown); charging adds a '+'.

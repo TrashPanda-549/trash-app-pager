@@ -165,9 +165,17 @@ it as unreliable). Flashing over USB replaces Launcher.
   Adverts go out when the app opens, every 30 minutes while it is open, and on demand. They carry the
   node name only, never a position. The Pager does **not** relay other nodes' packets (it is a handheld
   client, not a repeater). Known nodes are saved to `/loot/mesh_contacts.bin` and reloaded next time.
+  Direct-message history (the last 14 messages per conversation, with unread counts) is saved to
+  `/loot/mesh_dms.bin` when you leave MC Chat and about once a minute while it is open; a message that was
+  still sending when the Pager stopped is shown as failed.
+  In NODES, `F` marks the selected node as a favorite (`*` in the list; favorites sort first and the mark
+  is saved with the contact) and `T` cycles the filter: ALL, FAVORITES, CHAT NODES, REPEATERS.
   The node clock is set from GPS (or NTP) and never starts below the last time it used, because other
   nodes drop an advert that isn't newer than the last they saw from you. The Pager only hears MeshCore
-  while MC Chat is open, so a DM sent to it while another app is running is missed.
+  while MC Chat is open, so a DM sent to it while another app is running is missed. The main menu says
+  so: it shows `N UNREAD DMS - OPEN MC CHAT` in red when there are unread messages, and once MC Chat has
+  been closed for ten minutes or more (with nodes known) it warns that MeshCore is off and DMs sent
+  meanwhile are missed.
 - **Rogue AP** — scans continuously and flags two things: an SSID seen with mismatched security
   (e.g. one BSSID open, another WPA2, under the same name — WPA/WPA2/WPA3 differences alone don't
   count, that's normal for one AP's bands), and, if you put an optional `/loot/trusted_aps.csv`

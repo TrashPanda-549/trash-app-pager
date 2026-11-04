@@ -35,7 +35,7 @@ static lv_obj_t *titleLabel_;
 static lv_obj_t *rowBox_[ROWS];
 static lv_obj_t *rowBar_[ROWS];
 static lv_obj_t *rowText_[ROWS];
-static lv_obj_t *nameLabel_, *tagLabel_, *descLabel_, *statusLabel_, *hintLabel_;
+static lv_obj_t *nameLabel_, *tagLabel_, *descLabel_, *statusLabel_, *hintLabel_, *noteLabel_;
 
 static int  curCount() { return level_ == MENU_CATS ? catCount_ : cats_[curCat_].appCount; }
 static const char *rowLabel(int i)
@@ -193,12 +193,36 @@ void menuBuild(const App *apps, int /*appCount*/, const MenuCategory *cats, int 
     lv_obj_set_style_text_font(statusLabel_, &lv_font_montserrat_12, 0);   // 12 so GPS, SD and BAT 100%+ fit one line
     lv_obj_align(statusLabel_, LV_ALIGN_BOTTOM_LEFT, 10, -28);
 
+    noteLabel_ = lv_label_create(panel);   // a warning line between the description and the status line
+    lv_label_set_recolor(noteLabel_, true);
+    lv_obj_set_style_text_font(noteLabel_, &lv_font_montserrat_12, 0);
+    lv_label_set_long_mode(noteLabel_, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(noteLabel_, MAP_W - 20);
+    lv_obj_align(noteLabel_, LV_ALIGN_BOTTOM_LEFT, 10, -46);
+    lv_obj_add_flag(noteLabel_, LV_OBJ_FLAG_HIDDEN);
+
     hintLabel_ = lv_label_create(panel);
     lv_obj_set_style_text_font(hintLabel_, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(hintLabel_, lv_color_hex(C_DIM), 0);
     lv_obj_align(hintLabel_, LV_ALIGN_BOTTOM_LEFT, 10, -8);
 
     refresh();
+}
+
+void menuSetNote(const char *text)
+{
+    static char last[140] = "";
+    if (!noteLabel_ || strcmp(text, last) == 0) return;
+    strncpy(last, text, sizeof(last) - 1);
+    last[sizeof(last) - 1] = 0;
+    if (text[0]) {
+        lv_label_set_text(noteLabel_, text);
+        lv_obj_clear_flag(noteLabel_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_height(descLabel_, 66);   // make room: the description loses its last line while a note shows
+    } else {
+        lv_obj_add_flag(noteLabel_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_height(descLabel_, 96);
+    }
 }
 
 void menuShow()

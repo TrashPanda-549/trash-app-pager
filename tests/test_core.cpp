@@ -190,6 +190,32 @@ static void testMcUtil()
     CHECK(MC_CLOCK_FLOOR > 1715770351u + 200u * 86400u);   // above the old base plus 200 days of uptime
 }
 
+static void testMcFilterAndNote()
+{
+    CHECK(mcMatchesFilter(MCF_ALL, 1, false) && mcMatchesFilter(MCF_ALL, 2, true) && mcMatchesFilter(MCF_ALL, 0, false));
+    CHECK(mcMatchesFilter(MCF_FAV, 1, true) && !mcMatchesFilter(MCF_FAV, 1, false));
+    CHECK(mcMatchesFilter(MCF_CHAT, 1, false) && !mcMatchesFilter(MCF_CHAT, 2, true));
+    CHECK(mcMatchesFilter(MCF_RPT, 2, false) && !mcMatchesFilter(MCF_RPT, 1, true) && !mcMatchesFilter(MCF_RPT, 3, false));
+    CHECK(mcNextFilter(MCF_ALL) == MCF_FAV && mcNextFilter(MCF_RPT) == MCF_ALL);
+    int f = MCF_ALL;
+    for (int i = 0; i < MCF_COUNT; i++) f = mcNextFilter(f);
+    CHECK(f == MCF_ALL);                                  // cycling visits every filter and wraps
+    CHECK(!strcmp(mcFilterName(MCF_ALL), "ALL") && !strcmp(mcFilterName(MCF_FAV), "FAVORITES"));
+    CHECK(!strcmp(mcFilterName(99), "ALL"));
+
+    char b[80];
+    CHECK(mcMenuNote(0, 0, 0, b, sizeof(b)) == 0 && b[0] == 0);              // nothing known, nothing to say
+    CHECK(mcMenuNote(0, 599, 5, b, sizeof(b)) == 0 && b[0] == 0);            // away under ten minutes
+    CHECK(mcMenuNote(0, 600, 5, b, sizeof(b)) == 1 && strstr(b, "10m"));
+    CHECK(mcMenuNote(0, 3 * 3600, 2, b, sizeof(b)) == 1 && strstr(b, "3h"));
+    CHECK(mcMenuNote(0, 2 * 86400, 2, b, sizeof(b)) == 1 && strstr(b, "2d"));
+    CHECK(mcMenuNote(0, 7200, 0, b, sizeof(b)) == 0);                        // no known nodes: no one to miss
+    CHECK(mcMenuNote(1, 0, 0, b, sizeof(b)) == 2 && !strcmp(b, "1 UNREAD DM - OPEN MC CHAT"));
+    CHECK(mcMenuNote(3, 99999, 4, b, sizeof(b)) == 2 && strstr(b, "3 UNREAD DMS"));   // unread beats the away warning
+    char tiny[8];
+    CHECK(mcMenuNote(12, 0, 1, tiny, sizeof(tiny)) == 2 && strlen(tiny) < sizeof(tiny));
+}
+
 int main()
 {
     testParse();
@@ -198,6 +224,7 @@ int main()
     testHex();
     testRemap();
     testMcUtil();
+    testMcFilterAndNote();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
