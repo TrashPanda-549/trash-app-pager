@@ -255,6 +255,8 @@ static int           setMeshSel = 0;
 
 // UPLOAD KEYS row: type the WiGLE name/token and the WDGWars key straight into the Pager (same shared
 // text field, hidden as you type). Values are never shown back; the list only says SET or NOT SET.
+static bool setThemeList = false;   // THEME opens a list of palettes; press applies one (the Pager then restarts)
+static int  setThemeSel = 0;
 enum SetKeyPhase { SUK_IDLE, SUK_LIST, SUK_EDIT };
 static SetKeyPhase setKeyPhase = SUK_IDLE;
 static int           setKeySel = 0;     // 0 WiGLE name, 1 WiGLE token, 2 WDGWars key
@@ -3066,6 +3068,22 @@ static void settingsUpdateUi()
         return;
     }
 
+    if (setThemeList) {
+        lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
+        setHeadText("#" HEX_CYAN " THEME#");
+        for (int r = 0; r < SET_ROWS; r++) {
+            bool used = r < themeCount();
+            bool sel = used && r == setThemeSel;
+            if (used) lv_label_set_text_fmt(setRowText[r], "#%06X %s%s#", sel ? C_TEXT : C_DIM, themeName(r), r == themeIndex() ? "   IN USE" : "");
+            else lv_label_set_text(setRowText[r], "");
+            lv_obj_set_style_bg_opa(setRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        }
+        lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO APPLY#\n\nThe Pager restarts to\nswitch theme. Backspace\ncancels without changing\nanything.");
+        lv_label_set_text(setHint, "WHEEL SELECT   PRESS APPLY   BACKSPACE CANCELS");
+        return;
+    }
+
     if (setKeyPhase == SUK_EDIT) {
         lv_obj_clear_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
         char hdr[40];
@@ -3179,7 +3197,7 @@ static void settingsUpdateUi()
     } else if (setRow == 3) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nNode name and the channel\nthis device joins on MeshCore\nChat (see the MC Chat app).");
     } else if (setRow == 5) {
-        lv_label_set_text_fmt(setDetail, "#" HEX_DIM " NEXT THEME ON PRESS#\n\nNow: %s\n\nThe Pager restarts to\napply it. %d themes:\nSYNTHWAVE, MATRIX,\nAMBER, ICE, CONTRAST.", themeName(themeIndex()), themeCount());
+        lv_label_set_text_fmt(setDetail, "#" HEX_DIM " PRESS TO CHOOSE#\n\nNow: %s\n\n%d themes to pick from.\nThe Pager restarts to\napply the one you choose.", themeName(themeIndex()), themeCount());
     } else if (setRow == 4) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nThe WiGLE name and token and\nthe WDGWars key that WD UPLOAD\nuses. Type them here instead\nof using SD text files.");
     } else {
@@ -3250,6 +3268,7 @@ static void settingsEnter()
     setWifiPhase = SWF_IDLE;
     setMeshPhase = SMC_IDLE;
     setKeyPhase = SUK_IDLE;
+    setThemeList = false;
     lv_screen_load(setScr);
     settingsUpdateUi();
 }
@@ -3275,6 +3294,11 @@ static bool settingsBack()
     }
     if (setWifiPhase == SWF_LIST) {
         setWifiPhase = SWF_IDLE;
+        settingsUpdateUi();
+        return true;
+    }
+    if (setThemeList) {
+        setThemeList = false;
         settingsUpdateUi();
         return true;
     }
@@ -3355,6 +3379,19 @@ static void settingsLoop(char c, int wheel, bool press)
         }
     } else if (setWifiPhase == SWF_SCANNING) {
         // waiting on setWifiHandleScanResult(), called from the main loop's scan-drain dispatcher
+    } else if (setThemeList) {
+        if (wheel) setThemeSel = ((setThemeSel + wheel) % themeCount() + themeCount()) % themeCount();
+        if (activate) {
+            setThemeList = false;
+            if (setThemeSel != themeIndex()) {   // a different palette: save it and reboot into it
+                themeSave(setThemeSel);
+                if (sdOk) settingsBackupNow();
+                char m[48];
+                snprintf(m, sizeof(m), "#" HEX_GREEN " %s - RESTARTING#", themeName(setThemeSel));
+                toast(m);
+                restartAtMs = millis() + 1200;   // let the toast show first
+            }
+        }
     } else if (setKeyPhase == SUK_EDIT) {
         if (c >= 0x20 && c <= 0x7E) lv_textarea_add_char(setWifiTa, c);
         if (activate) {
@@ -3443,13 +3480,8 @@ static void settingsLoop(char c, int wheel, bool press)
                 setKeySel = 0;
                 setKeyPhase = SUK_LIST;
             } else if (setRow == 5) {
-                int next = (themeIndex() + 1) % themeCount();
-                themeSave(next);
-                if (sdOk) settingsBackupNow();
-                char m[48];
-                snprintf(m, sizeof(m), "#" HEX_GREEN " %s - RESTARTING#", themeName(next));
-                toast(m);
-                restartAtMs = millis() + 1200;   // let the toast show, then reboot into the new palette
+                setThemeSel = themeIndex();
+                setThemeList = true;
             } else {
                 setAdjusting = true;
             }
@@ -4170,7 +4202,7 @@ static const HelpPage HELP_PAGES[] = {
     {"MC CHAT",
      "MeshCore chat. Type;\nEnter sends; Backspace\ndeletes or exits.\nName and channel:\nSettings > MESHCORE.\nThis app transmits."},
     {"SETTINGS",
-     "Wheel selects; press\nedits.\nWI-FI: pick a network;\nknown ones auto-join\nfrom the menu.\nTHEME restarts the\nPager to apply."},
+     "Wheel selects; press\nedits.\nWI-FI: pick a network;\nknown ones auto-join\nfrom the menu.\nTHEME: pick from a list;\nthe Pager restarts."},
 };
 static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
 
@@ -4299,7 +4331,8 @@ static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_ROGUE_AP, APP_WIFI_CHANS, APP_NET_RECON, APP_PMKID_CAP};
 static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_FOX_HUNT, APP_MC_CHAT};
 static const int CAT_RADIO_NFC[] = {APP_SUBGHZ_VIEW, APP_NFC_INSPECT};
-static const int CAT_SETTINGS[]  = {APP_SETTINGS, APP_HELP};
+static const int CAT_SETTINGS[]  = {APP_SETTINGS};
+static const int CAT_HELP[]      = {APP_HELP};
 
 static const MenuCategory CATEGORIES[] = {
     {"WI-FI", "WI-FI AUDIT TOOLS",
@@ -4312,8 +4345,11 @@ static const MenuCategory CATEGORIES[] = {
      "Sub-GHz energy detection and NFC tag inspection.",
      CAT_RADIO_NFC, sizeof(CAT_RADIO_NFC) / sizeof(CAT_RADIO_NFC[0])},
     {"SETTINGS", "DEVICE SETTINGS",
-     "Brightness, screen timeout, Wi-Fi, keys, and a help page per app.",
+     "Brightness, screen timeout, Wi-Fi, MeshCore, upload keys and themes.",
      CAT_SETTINGS, sizeof(CAT_SETTINGS) / sizeof(CAT_SETTINGS[0])},
+    {"HELP", "KEYS FOR EACH APP",
+     "A page per app listing its keys and what the on-screen counters mean.",
+     CAT_HELP, sizeof(CAT_HELP) / sizeof(CAT_HELP[0])},
 };
 static const int CATEGORY_COUNT = sizeof(CATEGORIES) / sizeof(CATEGORIES[0]);
 

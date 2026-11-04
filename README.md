@@ -269,11 +269,11 @@ Check a file before uploading:
 
 ## Themes and help
 
-Settings, THEME cycles five palettes: SYNTHWAVE (the default), MATRIX, AMBER, ICE and CONTRAST (white
+Settings, THEME opens a list of five palettes to choose from: SYNTHWAVE (the default), MATRIX, AMBER, ICE and CONTRAST (white
 and yellow on black, for sunlight). The Pager restarts to apply the choice, which is saved (and backed up
 with the other settings). Screens are written with the default palette's colours; a theme remaps them as
 text is set, so every screen follows it. The left-column artwork becomes a faint tinted watermark on the
-other themes. HELP (Settings category) has one page per app listing its keys. The main menu shows GPS
+other themes. HELP (its own entry on the main menu) has one page per app listing its keys. The main menu shows GPS
 fix and satellite count, SD status and battery percentage (red at 15% or less, `+` while charging);
 Wardrive and Core show LOW BATTERY in the header too.
 
