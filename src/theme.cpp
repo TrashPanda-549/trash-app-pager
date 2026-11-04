@@ -99,8 +99,8 @@ void themeTintArt(lv_obj_t *img)
 {
     if (curTheme == 0) return;                     // the default art is already in the default colours
     lv_obj_set_style_image_recolor(img, lv_color_hex(C_CYAN), 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_60, 0);
-    lv_obj_set_style_opa(img, LV_OPA_50, 0);       // lets the theme's own background show through the picture's
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_30, 0);
+    lv_obj_set_style_opa(img, LV_OPA_30, 0);       // a faint watermark: the picture's own dark background barely shows
 }
 
 lv_obj_t *themeNewScreen()

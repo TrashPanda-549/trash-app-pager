@@ -36,6 +36,9 @@ Captured straight from the device's screen (480x222, shown at 2x).
     cd trash-app-pager
     python -m platformio run -t upload --upload-port COM18
 
+(This is for a Pager running the plain firmware layout. On a Pager that has Launcher installed, a USB
+upload overwrites Launcher; see "Install through bmorcelli's Launcher" below.)
+
 Replace `COM18` with the Pager's port (Device Manager → Ports (COM & LPT)), or leave the
 `--upload-port` option off to auto-detect. The first build downloads the toolchain and libraries and
 takes several minutes. If the upload can't connect, hold **BOOT**, tap **RESET**, release BOOT, and
@@ -245,8 +248,9 @@ Scan modes (key A cycles them, the SCAN line on screen shows the current one):
 - `TABLE` — active with a per-channel dwell, one channel per scan: 70 ms on channels 1/6/11, 50 ms on
   the other 2.4 GHz channels, 120 ms passive on 12-13. The timings come from WarHog's node scheduler.
 
-Each mode keeps its own count, so you can compare them: `U` is the unique networks that mode has heard,
-then networks per minute of scanning, then average sweep time. Pressing A shows the mode you just left.
+Each mode keeps its own count, so you can compare them. The SCAN line reads like `SCAN ACT100 142 52/M 2.1s`:
+the unique networks that mode has heard, networks per minute of scanning, then average sweep time.
+Pressing A shows the mode you just left.
 For a fair test, drive or walk the same route once per mode. A new session (E) resets the counts.
 The mode you pick is remembered across reboots. Nothing here has been measured yet, so the default stays passive until real numbers say otherwise.
 
@@ -262,6 +266,26 @@ Map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
 Check a file before uploading:
 
     python tools/validate_wigle.py wardrive-20261102-140309.csv
+
+## Themes and help
+
+Settings, THEME cycles five palettes: SYNTHWAVE (the default), MATRIX, AMBER, ICE and CONTRAST (white
+and yellow on black, for sunlight). The Pager restarts to apply the choice, which is saved (and backed up
+with the other settings). Screens are written with the default palette's colours; a theme remaps them as
+text is set, so every screen follows it. The left-column artwork becomes a faint tinted watermark on the
+other themes. HELP (Settings category) has one page per app listing its keys. The main menu shows GPS
+fix and satellite count, SD status and battery percentage (red at 15% or less, `+` while charging);
+Wardrive and Core show LOW BATTERY in the header too.
+
+## Tests
+
+The pure logic (record parser, WiGLE label map, hex coding, channel split, theme colour remap) has host
+tests that run on a PC. On Windows use WSL:
+
+    wsl bash -c "cd /mnt/c/path/to/wardrive-pager/tests && bash run.sh"
+
+They compile with address and undefined-behaviour sanitizers. Firmware logic that needs the radio or SD
+card is not covered.
 
 ## Known Wi-Fi networks
 

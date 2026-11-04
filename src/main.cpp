@@ -662,7 +662,7 @@ static void updateUi()
         "#" HEX_DIM " APS# %s   #" HEX_DIM " ROWS# %u\n"
         "#" HEX_DIM " MT# %u   #" HEX_DIM " MC# %u   #" HEX_DIM " RPT# %u   #" HEX_DIM " BLE# %u\n"
         "#" HEX_DIM " SD# %s   #" HEX_DIM " MESH# %s\n"
-        "#" HEX_DIM " SCAN# %s  U %u  %u/MIN  %.1fs",
+        "#" HEX_DIM " SCAN# %s %u %u/M %.1fs",
         instance.gps.satellites.isValid() ? (unsigned)instance.gps.satellites.value() : 0u,
         instance.gps.hdop.isValid() ? instance.gps.hdop.hdop() : 0.0,
         apsText, (unsigned)totalRows,
@@ -3179,7 +3179,7 @@ static void settingsUpdateUi()
     } else if (setRow == 3) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nNode name and the channel\nthis device joins on MeshCore\nChat (see the MC Chat app).");
     } else if (setRow == 5) {
-        lv_label_set_text_fmt(setDetail, "#" HEX_DIM " PRESS FOR THE NEXT THEME#\n\nNow: %s\n\nThe Pager restarts to apply\na theme. %d themes:\nSYNTHWAVE, MATRIX, AMBER,\nICE, CONTRAST.", themeName(themeIndex()), themeCount());
+        lv_label_set_text_fmt(setDetail, "#" HEX_DIM " NEXT THEME ON PRESS#\n\nNow: %s\n\nThe Pager restarts to\napply it. %d themes:\nSYNTHWAVE, MATRIX,\nAMBER, ICE, CONTRAST.", themeName(themeIndex()), themeCount());
     } else if (setRow == 4) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nThe WiGLE name and token and\nthe WDGWars key that WD UPLOAD\nuses. Type them here instead\nof using SD text files.");
     } else {
@@ -3789,7 +3789,7 @@ static void coreUpdateUi()
     if (coreTop > n - ROWS_SHOWN) coreTop = n - ROWS_SHOWN;
     if (coreTop < 0) coreTop = 0;
     String list = "#" HEX_DIM " NODE       CH      AGE   ROWS#\n";
-    if (n == 0) list += "\n#" HEX_YEL " WAITING FOR NODES#\n#" HEX_DIM " Set this MAC as the node's Core,#\n#" HEX_DIM " or leave it empty to auto-find.#";
+    if (n == 0) list += "\n#" HEX_YEL " WAITING FOR NODES#\n#" HEX_DIM " Set this MAC as the#\n#" HEX_DIM " node's Core, or leave it#\n#" HEX_DIM " empty to auto-find.#";
     for (int i = coreTop; i < n && i < coreTop + ROWS_SHOWN; i++) {
         WdNodeInfo ni;
         if (!wdcoreNode(i, ni)) break;

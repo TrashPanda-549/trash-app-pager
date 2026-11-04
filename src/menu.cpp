@@ -190,7 +190,7 @@ void menuBuild(const App *apps, int /*appCount*/, const MenuCategory *cats, int 
 
     statusLabel_ = lv_label_create(panel);
     lv_label_set_recolor(statusLabel_, true);
-    lv_obj_set_style_text_font(statusLabel_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(statusLabel_, &lv_font_montserrat_12, 0);   // 12 so GPS, SD and BAT 100%+ fit one line
     lv_obj_align(statusLabel_, LV_ALIGN_BOTTOM_LEFT, 10, -28);
 
     hintLabel_ = lv_label_create(panel);
@@ -231,9 +231,9 @@ int menuLoop(char key, int wheel, bool press, const char *gps, bool sdOk, int ba
     char bat[24] = "";
     if (battPct >= 0) {   // red at 15% or less unless it is charging
         bool low = battPct <= 15 && !charging;
-        snprintf(bat, sizeof(bat), "   #%s BAT# %d%%%s", low ? HEX_RED : HEX_DIM, battPct, charging ? "+" : "");
+        snprintf(bat, sizeof(bat), "  #%s BAT# %d%%%s", low ? HEX_RED : HEX_DIM, battPct, charging ? "+" : "");
     }
-    snprintf(now, sizeof(now), "#" HEX_DIM " GPS# %s   #" HEX_DIM " SD# %s%s", gps, sdOk ? "OK" : "NONE", bat);
+    snprintf(now, sizeof(now), "#" HEX_DIM " GPS# %s  #" HEX_DIM " SD# %s%s", gps, sdOk ? "OK" : "NONE", bat);
     if (strcmp(now, last) != 0) {
         strcpy(last, now);
         lv_label_set_text(statusLabel_, now);
