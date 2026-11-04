@@ -1,14 +1,18 @@
-// Minimal MeshCore node: real identity, self-advert, and public-channel chat - built on the
-// official MeshCore library (vendored under lib/MeshCoreLib, MIT licensed). Unlike meshsniff.cpp
-// (which only ever listens), this one transmits: advertising itself and sending chat messages
-// other real MeshCore nodes can see and reply to on a shared channel (public by default, but the
-// channel name/PSK and node name can both be changed from Settings).
+// MeshCore node: real identity, adverts, public-channel chat, a list of nodes heard advertising, and
+// direct messages - built on the official MeshCore library (vendored under lib/MeshCoreLib, MIT licensed).
+// Unlike meshsniff.cpp (which only ever listens), this one transmits: advertising itself and sending chat
+// messages other real MeshCore nodes can see and reply to (public channel by default; the channel
+// name/PSK and node name can both be changed from Settings).
 //
 // Shares the same physical SX1262 as every other radio feature, through its own separate
 // RadioLib driver object (MeshCore's library needs to own its radio object outright - it can't
 // share LilyGoLib's). Only one radio consumer may be active at a time: mcnEnter() takes over,
 // mcnLeave() parks the radio in standby so Wardrive/Fox Hunt/Subghz/PMKID can reclaim it, the
-// same discipline already used for Wi-Fi scanning across the rest of this app.
+// same discipline already used for Wi-Fi scanning across the rest of this app. The Pager only hears
+// MeshCore while this app is open, so direct messages sent to it meanwhile are missed.
+//
+// Nodes are identified by their contact "slot" (a stable index into the library's contact table): pass
+// the slots returned by mcnNodeList()/mcnConvList() to the functions below.
 #pragma once
 #include <Arduino.h>
 
@@ -17,14 +21,61 @@ struct McChatMsg {
     char text[128];
 };
 
-void        mcnBegin();        // load or create the node identity; does not touch the radio
+struct McNodeInfo {
+    char     name[32];
+    uint8_t  type;       // 1 chat, 2 repeater, 3 room, 4 sensor (see mc_util.h)
+    uint8_t  hops;       // hops the last advert took to reach us; 255 = not heard this session
+    int8_t   rssi;       // signal of that advert; 0 when not heard this session
+    uint32_t ageSec;     // seconds since the node was last heard
+    bool     hasLoc;     // the node shares a position
+    double   lat, lon;
+    char     idHex[13];  // first 6 bytes of the public key
+};
+
+enum McDmStatus : uint8_t { MCDM_SENDING = 0, MCDM_DELIVERED = 1, MCDM_FAILED = 2, MCDM_RECEIVED = 3 };
+
+struct McDmMsg {
+    bool     out;        // true = sent by us
+    uint8_t  status;     // McDmStatus
+    char     text[112];
+};
+
+void        mcnBegin();        // load or create the node identity and saved contacts; does not touch the radio
 void        mcnEnter();        // take over the shared radio, bring the node up, send an advert
-void        mcnLeave();        // park the radio in standby, release it for other apps
+void        mcnLeave();        // park the radio in standby, release it for other apps; saves contacts
 bool        mcnActive();
-void        mcnLoop();         // pump the mesh stack and the RTC clock; call every loop() while active
+void        mcnLoop();         // pump the mesh stack, outbox, auto-advert and clock; call every loop() while active
+
+// ---- public channel ----
 bool        mcnPoll(McChatMsg &msg);   // true when an incoming public-channel message was decoded
 void        mcnSendPublic(const char *text);
-void        mcnSendAdvert();
+
+// ---- adverts ----
+void        mcnSendAdvert();            // advertise now (also restarts the 30-minute auto-advert timer)
+int         mcnAutoAdvertInSec();       // seconds until the next automatic advert
+int         mcnLastAdvertAgoSec();      // seconds since our last advert; -1 if none yet this session
+
+// ---- nodes heard advertising ----
+int         mcnNodeList(int *slots, int max);   // known nodes, most recently heard first; returns the count
+bool        mcnNodeInfo(int slot, McNodeInfo &out);
+int         mcnContactsMax();                   // capacity of the contact table
+
+// ---- direct messages ----
+int         mcnConvList(int *slots, int max);   // nodes we have a conversation with, newest first
+int         mcnDmCount(int slot);
+bool        mcnDmGet(int slot, int index, McDmMsg &out);   // index 0 = oldest kept message
+bool        mcnSendDm(int slot, const char *text);         // queued and retried; false if the queue is full / not a chat node
+int         mcnUnread(int slot);
+int         mcnUnreadTotal();
+void        mcnMarkRead(int slot);
+bool        mcnPollDm(char *fromName, size_t n);           // true once per incoming DM, for a notification
+
+// ---- clock ----
+// Sets the node clock from a trusted time (GPS or NTP). Adverts and messages carry this time; other nodes
+// reject an advert that isn't newer than the last they saw from us, so it must never run backwards across reboots.
+void        mcnSetClock(uint32_t epochSeconds);
+
+// ---- identity and settings ----
 const char *mcnNodeName();
 void        mcnSetNodeName(const char *name);          // persists across reboots
 void        mcnIdentityHex(char *out, size_t outLen);  // first bytes of the node's public key, as hex

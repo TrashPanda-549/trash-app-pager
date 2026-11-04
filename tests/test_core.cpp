@@ -6,6 +6,7 @@
 #include "../src/wigle_auth.h"
 #include "../src/hexutil.h"
 #include "../src/theme_remap.h"
+#include "../src/mc_util.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -144,6 +145,42 @@ static void testRemap()
     CHECK(R(in.c_str()).size() == in.size());
 }
 
+static void testMcUtil()
+{
+    char b[16];
+    mcAgeText(0, b, sizeof(b));       CHECK(!strcmp(b, "now"));
+    mcAgeText(4, b, sizeof(b));       CHECK(!strcmp(b, "now"));
+    mcAgeText(5, b, sizeof(b));       CHECK(!strcmp(b, "5s"));
+    mcAgeText(59, b, sizeof(b));      CHECK(!strcmp(b, "59s"));
+    mcAgeText(60, b, sizeof(b));      CHECK(!strcmp(b, "1m"));
+    mcAgeText(3599, b, sizeof(b));    CHECK(!strcmp(b, "59m"));
+    mcAgeText(3600, b, sizeof(b));    CHECK(!strcmp(b, "1h"));
+    mcAgeText(86399, b, sizeof(b));   CHECK(!strcmp(b, "23h"));
+    mcAgeText(86400, b, sizeof(b));   CHECK(!strcmp(b, "1d"));
+    mcAgeText(4000000000u, b, sizeof(b)); CHECK(strlen(b) < sizeof(b));
+    char tiny[3]; mcAgeText(3600, tiny, sizeof(tiny)); CHECK(strlen(tiny) < sizeof(tiny));
+
+    CHECK(!strcmp(mcTypeName(1), "CHT")); CHECK(!strcmp(mcTypeName(2), "RPT"));
+    CHECK(!strcmp(mcTypeName(3), "ROM")); CHECK(!strcmp(mcTypeName(4), "SNS"));
+    CHECK(!strcmp(mcTypeName(0), "???")); CHECK(!strcmp(mcTypeName(99), "???"));
+    CHECK(mcCanDm(1) && !mcCanDm(2) && !mcCanDm(3) && !mcCanDm(4) && !mcCanDm(0));
+
+    char c[8];
+    mcClip("short", c, 7);            CHECK(!strcmp(c, "short"));
+    mcClip("exactly7", c, 7);         CHECK(!strcmp(c, "exac..."));
+    mcClip("1234567", c, 7);          CHECK(!strcmp(c, "1234567"));
+    mcClip("", c, 7);                 CHECK(!strcmp(c, ""));
+
+    CHECK(mcDegrees(39590923) > 39.5909 && mcDegrees(39590923) < 39.5910);
+    CHECK(mcDegrees(-104864102) < -104.8641 && mcDegrees(-104864102) > -104.8642);
+    CHECK(mcDegrees(0) == 0.0);
+
+    CHECK(mcStartTime(1715770351u, 0) == 1715770351u);
+    CHECK(mcStartTime(1715770351u, 1790000000u) == 1790000001u);
+    CHECK(mcStartTime(1800000000u, 1790000000u) == 1800000000u);
+    CHECK(mcStartTime(1790000000u, 1790000000u) == 1790000001u);
+}
+
 int main()
 {
     testParse();
@@ -151,6 +188,7 @@ int main()
     testAuth();
     testHex();
     testRemap();
+    testMcUtil();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

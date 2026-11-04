@@ -145,9 +145,24 @@ it as unreliable). Flashing over USB replaces Launcher.
   any MeshCore traffic at all) in the last 5 seconds, gray otherwise - a quick "is anyone in range"
   signal. Uses its own separate radio driver object on the same SX1262 - only one radio feature can
   be active at a time, same as every other app here, and this one releases the radio back to
-  standby on exit. No DMs or contact list in this build, one channel only. **Transmits.**
+  standby on exit. **Transmits.** One channel only.
   Node name and the channel (name + base64 key together - changing the key is what actually
   switches which channel you join; the name alone is just a label) are both set from Settings.
+  MC Chat has four tabs, switched with the wheel at the top level (press or just start typing to go
+  in; Backspace steps back one level and only leaves the app from the tab bar):
+  **CHAT** is the public channel. **NODES** lists every node heard advertising, newest first, with its
+  type (CHT chat, RPT repeater, ROM room, SNS sensor), hops, signal, how long ago, and position if it
+  shares one. **DMS** lists your conversations; press a chat node in NODES (or a conversation here) to
+  open a direct message. Sent messages show `..` (sending), `OK` (the other node acknowledged) or
+  `FAIL` (three tries, the last as a flood, got no acknowledgement). Only chat nodes can be messaged;
+  one message is in flight at a time with a short queue behind it. **ME** shows this node and sends an
+  advert when you press.
+  Adverts go out when the app opens, every 30 minutes while it is open, and on demand. They carry the
+  node name only, never a position. The Pager does **not** relay other nodes' packets (it is a handheld
+  client, not a repeater). Known nodes are saved to `/loot/mesh_contacts.bin` and reloaded next time.
+  The node clock is set from GPS (or NTP) and never starts below the last time it used, because other
+  nodes drop an advert that isn't newer than the last they saw from you. The Pager only hears MeshCore
+  while MC Chat is open, so a DM sent to it while another app is running is missed.
 - **Rogue AP** — scans continuously and flags two things: an SSID seen with mismatched security
   (e.g. one BSSID open, another WPA2, under the same name — WPA/WPA2/WPA3 differences alone don't
   count, that's normal for one AP's bands), and, if you put an optional `/loot/trusted_aps.csv`

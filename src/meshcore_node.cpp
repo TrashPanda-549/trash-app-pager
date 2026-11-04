@@ -4,8 +4,10 @@
 #define RADIOLIB_GODMODE 1
 
 #include "meshcore_node.h"
+#include "mc_util.h"
 #include <LilyGoLib.h>
 #include <Preferences.h>
+#include <SD.h>
 
 #include <Mesh.h>
 #include <helpers/ArduinoHelpers.h>
@@ -33,6 +35,24 @@ static const int8_t  MC_TX_POWER_DBM = 20;
 static const char *DEFAULT_CHANNEL_NAME = "Public";
 static const char *DEFAULT_CHANNEL_PSK  = "izOH6cXN6mrJ5e26oRXNcg==";
 
+static const int      CONTACT_SLOTS   = MAX_CONTACTS + MAX_ANON_CONTACTS;   // size of the library's contacts[]
+static const int      DM_KEEP         = 14;                                 // messages kept per conversation
+static const int      OUTQ_N          = 4;                                  // direct messages waiting to be sent
+static const uint32_t AUTO_ADVERT_MS  = 30UL * 60UL * 1000UL;               // advertise every 30 minutes
+static const char    *CONTACTS_FILE   = "/loot/mesh_contacts.bin";
+static const char    *CONTACTS_TMP    = "/loot/mesh_contacts.tmp";
+
+// Contact record in the saved file. Plain fixed-size fields, so a version change in the library's own
+// struct can't make the file unreadable.
+struct __attribute__((packed)) ContactRec {
+    uint8_t  pub[PUB_KEY_SIZE];
+    char     name[32];
+    uint8_t  type, flags, outLen;
+    uint8_t  outPath[MAX_PATH_SIZE];
+    uint32_t lastAdv, lastMod;
+    int32_t  lat, lon;
+};
+
 class PagerBoard : public mesh::MainBoard {
 public:
     uint16_t getBattMilliVolts() override { return 0; }
@@ -43,13 +63,36 @@ public:
 
 class McMesh : public BaseChatMesh {
 public:
+    // ---- public channel ----
     ChannelDetails *pub = nullptr;
     char            pending[128];
     char            pendingFrom[32];
     volatile bool   hasPending = false;
 
+    // ---- nodes heard, conversations, outbox ----
+    struct Heard  { bool valid; int8_t rssi; uint8_t hops; uint32_t heardMs; };
+    struct DmRec  { bool out; uint8_t status; uint32_t id; char text[112]; };
+    struct Conv   { DmRec msgs[DM_KEEP]; uint8_t count; uint8_t unread; uint32_t lastMs; };
+    struct OutDm  { int slot; uint32_t msgId; uint32_t ts; uint8_t attempt; uint32_t expectedAck; char text[112]; };
+
+    Heard         heard[CONTACT_SLOTS];
+    Conv         *convs[CONTACT_SLOTS];
+    OutDm         outq[OUTQ_N];
+    int           outCount = 0;
+    OutDm         inflight;                 // the library tracks one unacknowledged message at a time
+    bool          hasInflight = false;
+    uint32_t      msgSeq = 1;
+    volatile bool newDm = false;
+    char          dmFrom[32];
+    bool          contactsDirty = false;
+
     McMesh(mesh::Radio &radio, StdRNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables)
-        : BaseChatMesh(radio, *new ArduinoMillis(), rng, rtc, *new StaticPoolPacketManager(8), tables) {}
+        : BaseChatMesh(radio, *new ArduinoMillis(), rng, rtc, *new StaticPoolPacketManager(8), tables) {
+        memset(heard, 0, sizeof(heard));
+        memset(convs, 0, sizeof(convs));
+        memset(&inflight, 0, sizeof(inflight));
+        dmFrom[0] = 0;
+    }
 
     // Joins (or re-joins) the single channel slot this app uses. setChannel() recomputes the
     // channel hash itself from channel.secret, so there's no separate hashing step needed here.
@@ -73,14 +116,149 @@ public:
         return first ? (pub != nullptr) : setChannel(0, details);
     }
 
+    // ---- contacts by slot ----
+    int slotOfPub(const uint8_t *key) {
+        int n = getTotalContactSlots();
+        for (int i = 0; i < n; i++) {
+            ContactInfo c;
+            if (getContactByIdx(i, c) && c.type != ADV_TYPE_NONE && memcmp(c.id.pub_key, key, PUB_KEY_SIZE) == 0) return i;
+        }
+        return -1;
+    }
+
+    // The live entry in the library's table (not a copy), needed to reset a path.
+    ContactInfo *contactAt(int slot) {
+        ContactInfo c;
+        if (!getContactByIdx(slot, c) || c.type == ADV_TYPE_NONE) return nullptr;
+        return lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE);
+    }
+
+    // ---- conversations ----
+    Conv *convFor(int slot, bool create) {
+        if (slot < 0 || slot >= CONTACT_SLOTS) return nullptr;
+        if (!convs[slot] && create) convs[slot] = new Conv();   // value-initialised: all zero
+        return convs[slot];
+    }
+
+    uint32_t pushMsg(int slot, bool out, uint8_t status, const char *text) {
+        Conv *c = convFor(slot, true);
+        if (!c) return 0;
+        if (c->count == DM_KEEP) {
+            memmove(&c->msgs[0], &c->msgs[1], sizeof(DmRec) * (DM_KEEP - 1));
+            c->count--;
+        }
+        DmRec &m = c->msgs[c->count++];
+        m.out = out;
+        m.status = status;
+        m.id = msgSeq++;
+        strncpy(m.text, text, sizeof(m.text) - 1);
+        m.text[sizeof(m.text) - 1] = 0;
+        c->lastMs = millis();
+        return m.id;
+    }
+
+    void setStatus(int slot, uint32_t id, uint8_t status) {
+        Conv *c = convFor(slot, false);
+        if (!c) return;
+        for (int i = 0; i < c->count; i++)
+            if (c->msgs[i].id == id) { c->msgs[i].status = status; return; }
+    }
+
+    // ---- outbox: one message in flight, a short queue behind it ----
+    bool queueDm(int slot, const char *text) {
+        ContactInfo c;
+        if (!getContactByIdx(slot, c) || !mcCanDm(c.type) || outCount >= OUTQ_N || !text[0]) return false;
+        OutDm &o = outq[outCount++];
+        memset(&o, 0, sizeof(o));
+        o.slot = slot;
+        o.msgId = pushMsg(slot, true, MCDM_SENDING, text);
+        o.ts = getRTCClock()->getCurrentTime();
+        strncpy(o.text, text, sizeof(o.text) - 1);
+        return true;
+    }
+
+    // Sends `o`; true if it went out (and is now the one in flight).
+    bool transmit(OutDm &o) {
+        ContactInfo *c = contactAt(o.slot);
+        if (!c) { setStatus(o.slot, o.msgId, MCDM_FAILED); return false; }
+        uint32_t ack = 0, est = 0;
+        int rc = sendMessage(*c, o.ts, o.attempt, o.text, ack, est);
+        if (rc == MSG_SEND_FAILED) { setStatus(o.slot, o.msgId, MCDM_FAILED); return false; }
+        o.expectedAck = ack;
+        inflight = o;
+        hasInflight = true;
+        return true;
+    }
+
+    void pumpOutbox() {
+        if (hasInflight || outCount == 0) return;
+        OutDm o = outq[0];
+        memmove(&outq[0], &outq[1], sizeof(OutDm) * (outCount - 1));
+        outCount--;
+        transmit(o);
+    }
+
+    // ---- saved contacts ----
+    void saveContacts() {
+        SD.mkdir("/loot");
+        SD.remove(CONTACTS_TMP);
+        File f = SD.open(CONTACTS_TMP, FILE_WRITE);
+        if (!f) return;
+        uint16_t count = 0;
+        int n = getTotalContactSlots();
+        f.write((const uint8_t *)"MCC1", 4);
+        f.write((const uint8_t *)&count, 2);   // patched below: the real count isn't known until we've walked the table
+        for (int i = 0; i < n; i++) {
+            ContactInfo c;
+            if (!getContactByIdx(i, c) || c.type == ADV_TYPE_NONE) continue;
+            ContactRec r;
+            memset(&r, 0, sizeof(r));
+            memcpy(r.pub, c.id.pub_key, PUB_KEY_SIZE);
+            strncpy(r.name, c.name, sizeof(r.name) - 1);
+            r.type = c.type; r.flags = c.flags; r.outLen = c.out_path_len;
+            memcpy(r.outPath, c.out_path, sizeof(r.outPath));
+            r.lastAdv = c.last_advert_timestamp; r.lastMod = c.lastmod; r.lat = c.gps_lat; r.lon = c.gps_lon;
+            f.write((const uint8_t *)&r, sizeof(r));
+            count++;
+        }
+        f.seek(4);
+        f.write((const uint8_t *)&count, 2);
+        f.close();
+        SD.remove(CONTACTS_FILE);
+        SD.rename(CONTACTS_TMP, CONTACTS_FILE);
+        contactsDirty = false;
+    }
+
+    void loadContacts() {
+        File f = SD.open(CONTACTS_FILE, FILE_READ);
+        if (!f) return;
+        char magic[4];
+        uint16_t count = 0;
+        if (f.read((uint8_t *)magic, 4) != 4 || memcmp(magic, "MCC1", 4) != 0 || f.read((uint8_t *)&count, 2) != 2) { f.close(); return; }
+        for (uint16_t i = 0; i < count && i < MAX_CONTACTS; i++) {
+            ContactRec r;
+            if (f.read((uint8_t *)&r, sizeof(r)) != sizeof(r)) break;
+            ContactInfo ci;
+            memset(&ci, 0, sizeof(ci));
+            ci.id = mesh::Identity(r.pub);
+            r.name[sizeof(r.name) - 1] = 0;
+            strncpy(ci.name, r.name, sizeof(ci.name) - 1);
+            ci.type = r.type; ci.flags = r.flags; ci.out_path_len = r.outLen;
+            memcpy(ci.out_path, r.outPath, sizeof(ci.out_path));
+            ci.last_advert_timestamp = r.lastAdv; ci.lastmod = r.lastMod; ci.gps_lat = r.lat; ci.gps_lon = r.lon;
+            ci.shared_secret_valid = false;
+            addContact(ci);
+        }
+        f.close();
+    }
+
 protected:
     float    getAirtimeBudgetFactor() const override { return 1.0f; }
     int      calcRxDelay(float, uint32_t) const override { return 0; }
-    bool     allowPacketForward(const mesh::Packet *) override { return true; }
-    void     onDiscoveredContact(ContactInfo &, bool, uint8_t, const uint8_t *) override {}
-    void     onContactPathUpdated(const ContactInfo &) override {}
-    ContactInfo *processAck(const uint8_t *) override { return nullptr; }
-    void     onMessageRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *) override {}
+    // A handheld chat node doesn't relay other people's packets: that's a repeater's job, and doing it
+    // here costs battery and airtime for the whole mesh.
+    bool     allowPacketForward(const mesh::Packet *) override { return false; }
+    void     onContactPathUpdated(const ContactInfo &) override { contactsDirty = true; }
     void     onCommandDataRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *) override {}
     void     onCLICommandRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *, char *) override {}
     void     onSignedMessageRecv(const ContactInfo &, mesh::Packet *, uint32_t, const uint8_t *, const char *) override {}
@@ -88,7 +266,59 @@ protected:
     void     onContactResponse(const ContactInfo &, const uint8_t *, uint8_t) override {}
     uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const override { return 500 + (uint32_t)(16.0f * pkt_airtime_millis); }
     uint32_t calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t) const override { return 500 + pkt_airtime_millis * 6; }
-    void     onSendTimeout() override {}
+
+    // An advert arrived (new node, or one we already know): remember how well we heard it.
+    void onDiscoveredContact(ContactInfo &c, bool, uint8_t path_len, const uint8_t *) override {
+        int s = slotOfPub(c.id.pub_key);
+        if (s >= 0) {
+            heard[s].valid = true;
+            heard[s].rssi = (int8_t)_radio->getLastRSSI();
+            heard[s].hops = path_len & 63;   // low six bits are the hop count
+            heard[s].heardMs = millis();
+        }
+        contactsDirty = true;
+    }
+
+    // A direct message addressed to us.
+    void onMessageRecv(const ContactInfo &contact, mesh::Packet *, uint32_t, const char *text) override {
+        int s = slotOfPub(contact.id.pub_key);
+        if (s < 0) return;
+        pushMsg(s, false, MCDM_RECEIVED, text);
+        Conv *c = convFor(s, false);
+        if (c && c->unread < 99) c->unread++;
+        strncpy(dmFrom, contact.name, sizeof(dmFrom) - 1);
+        dmFrom[sizeof(dmFrom) - 1] = 0;
+        newDm = true;
+    }
+
+    // The library hands us the 4-byte acknowledgement of a message it saw; it's ours if it matches the
+    // one in flight.
+    ContactInfo *processAck(const uint8_t *data) override {
+        if (!hasInflight) return nullptr;
+        uint32_t a;
+        memcpy(&a, data, 4);
+        if (a != inflight.expectedAck) return nullptr;
+        setStatus(inflight.slot, inflight.msgId, MCDM_DELIVERED);
+        ContactInfo *c = contactAt(inflight.slot);
+        hasInflight = false;
+        return c;
+    }
+
+    // No acknowledgement in time: try again, and on the last try drop any stale direct path so the
+    // message goes out as a flood; after three tries it's marked failed.
+    void onSendTimeout() override {
+        if (!hasInflight) return;
+        ContactInfo *c = contactAt(inflight.slot);
+        if (!c || ++inflight.attempt >= 3) {
+            setStatus(inflight.slot, inflight.msgId, MCDM_FAILED);
+            hasInflight = false;
+            return;
+        }
+        if (inflight.attempt == 2) resetPathTo(*c);
+        OutDm o = inflight;
+        hasInflight = false;
+        transmit(o);
+    }
 
     void onChannelMessageRecv(const mesh::GroupChannel &, mesh::Packet *, uint32_t, const char *text) override {
         // Wire format is "<sender>: <text>" (see sendGroupMessage) - split it back apart for the UI.
@@ -117,6 +347,9 @@ static char           chanName[32] = "Public";
 static char           chanPsk[64]  = "izOH6cXN6mrJ5e26oRXNcg==";
 static uint32_t        lastRecvCount = 0;
 static uint32_t        lastSignalMs  = 0;   // 0 = nothing heard yet this session
+static uint32_t        lastAdvertMs  = 0;   // 0 = no advert sent yet this session
+static uint32_t        lastContactSaveMs = 0;
+static uint32_t        lastTimeSaveMs    = 0;
 
 static CustomSX1262         *mcRadioModule = nullptr;
 static CustomSX1262Wrapper  *mcRadioDriver = nullptr;
@@ -135,6 +368,8 @@ static void buildRadioOnce()
     radioBuilt = true;
 }
 
+static void saveClock() { mcPrefs.putUInt("lastt", mcClock.getCurrentTime()); lastTimeSaveMs = millis(); }
+
 void mcnBegin()
 {
     mcPrefs.begin("meshcore", false);
@@ -147,6 +382,11 @@ void mcnBegin()
     strncpy(chanPsk, cp.c_str(), sizeof(chanPsk) - 1);
 
     buildRadioOnce();
+
+    // Never start the node clock below the last time it used: other nodes drop an advert that isn't newer
+    // than the last one they stored from us, and a clock that restarts low after each reboot would make
+    // them ignore us.
+    mcClock.setCurrentTime(mcStartTime(mcClock.getCurrentTime(), mcPrefs.getUInt("lastt", 0)));
 
     // Only the 64-byte private key needs to be persisted - LocalIdentity::readFrom() re-derives
     // the public key from it (Ed25519), so there's no separate pub_key to keep in sync.
@@ -167,6 +407,8 @@ void mcnBegin()
     // Channel join is pure data (base64 decode + hash), no radio involved - safe to do here,
     // and must happen only once for this object's lifetime (see McMesh::joinChannel).
     mcMesh->joinChannel(chanName, chanPsk);
+
+    mcMesh->loadContacts();   // the nodes heard in earlier sessions
 }
 
 void mcnEnter()
@@ -186,6 +428,7 @@ void mcnEnter()
 
     lastRecvCount = mcRadioDriver->getPacketsRecv();
     lastSignalMs = 0;   // clean slate each time the screen opens
+    lastContactSaveMs = lastTimeSaveMs = millis();
 
     active = true;
     mcnSendAdvert();
@@ -194,6 +437,8 @@ void mcnEnter()
 void mcnLeave()
 {
     if (!active) return;
+    mcMesh->saveContacts();
+    saveClock();
     mcRadioModule->sleep(false);
     active = false;
 }
@@ -205,11 +450,17 @@ void mcnLoop()
     if (!active) return;
     mcClock.tick();
     mcMesh->loop();
+    mcMesh->pumpOutbox();
+
+    uint32_t now = millis();
+    if (now - lastAdvertMs >= AUTO_ADVERT_MS) mcnSendAdvert();
+    if (mcMesh->contactsDirty && now - lastContactSaveMs > 60000) { mcMesh->saveContacts(); lastContactSaveMs = now; }
+    if (now - lastTimeSaveMs > 600000) saveClock();
 
     uint32_t n = mcRadioDriver->getPacketsRecv();
     if (n != lastRecvCount) {
         lastRecvCount = n;
-        lastSignalMs = millis();
+        lastSignalMs = now;
     }
 }
 
@@ -238,8 +489,131 @@ void mcnSendPublic(const char *text)
 void mcnSendAdvert()
 {
     if (!active) return;
-    auto pkt = mcMesh->createSelfAdvert(nodeName);
+    auto pkt = mcMesh->createSelfAdvert(nodeName);   // no position: adverts don't tell the mesh where we are
     if (pkt) mcMesh->sendFlood(pkt, 500);
+    lastAdvertMs = millis();
+}
+
+int mcnAutoAdvertInSec()
+{
+    if (!active || lastAdvertMs == 0) return -1;
+    uint32_t since = millis() - lastAdvertMs;
+    return since >= AUTO_ADVERT_MS ? 0 : (int)((AUTO_ADVERT_MS - since) / 1000);
+}
+
+int mcnLastAdvertAgoSec() { return (active && lastAdvertMs) ? (int)((millis() - lastAdvertMs) / 1000) : -1; }
+
+// ---- nodes heard ----
+int mcnContactsMax() { return MAX_CONTACTS; }
+
+int mcnNodeList(int *slots, int max)
+{
+    if (!mcMesh) return 0;
+    if (max > CONTACT_SLOTS) max = CONTACT_SLOTS;
+    int n = 0, total = mcMesh->getTotalContactSlots();
+    uint32_t mod[CONTACT_SLOTS];
+    for (int i = 0; i < total && n < max; i++) {
+        ContactInfo c;
+        if (!mcMesh->getContactByIdx(i, c) || c.type == ADV_TYPE_NONE) continue;
+        int j = n++;   // insertion sort, newest (largest lastmod) first
+        while (j > 0 && mod[j - 1] < c.lastmod) { mod[j] = mod[j - 1]; slots[j] = slots[j - 1]; j--; }
+        mod[j] = c.lastmod;
+        slots[j] = i;
+    }
+    return n;
+}
+
+bool mcnNodeInfo(int slot, McNodeInfo &out)
+{
+    ContactInfo c;
+    if (!mcMesh || slot < 0 || slot >= CONTACT_SLOTS || !mcMesh->getContactByIdx(slot, c) || c.type == ADV_TYPE_NONE) return false;
+    memset(&out, 0, sizeof(out));
+    strncpy(out.name, c.name, sizeof(out.name) - 1);
+    out.type = c.type;
+    const McMesh::Heard &h = mcMesh->heard[slot];
+    out.hops = h.valid ? h.hops : 255;
+    out.rssi = h.valid ? h.rssi : 0;
+    uint32_t now = mcClock.getCurrentTime();
+    out.ageSec = now > c.lastmod ? now - c.lastmod : 0;
+    out.hasLoc = c.gps_lat != 0 || c.gps_lon != 0;
+    out.lat = mcDegrees(c.gps_lat);
+    out.lon = mcDegrees(c.gps_lon);
+    char full[PUB_KEY_SIZE * 2 + 1];
+    mesh::Utils::toHex(full, c.id.pub_key, PUB_KEY_SIZE);
+    memcpy(out.idHex, full, 12);
+    out.idHex[12] = 0;
+    return true;
+}
+
+// ---- direct messages ----
+int mcnConvList(int *slots, int max)
+{
+    if (!mcMesh) return 0;
+    if (max > CONTACT_SLOTS) max = CONTACT_SLOTS;
+    int n = 0;
+    uint32_t last[CONTACT_SLOTS];
+    for (int i = 0; i < CONTACT_SLOTS && n < max; i++) {
+        McMesh::Conv *c = mcMesh->convs[i];
+        if (!c || c->count == 0) continue;
+        int j = n++;
+        while (j > 0 && last[j - 1] < c->lastMs) { last[j] = last[j - 1]; slots[j] = slots[j - 1]; j--; }
+        last[j] = c->lastMs;
+        slots[j] = i;
+    }
+    return n;
+}
+
+int mcnDmCount(int slot)
+{
+    McMesh::Conv *c = mcMesh ? mcMesh->convFor(slot, false) : nullptr;
+    return c ? c->count : 0;
+}
+
+bool mcnDmGet(int slot, int index, McDmMsg &out)
+{
+    McMesh::Conv *c = mcMesh ? mcMesh->convFor(slot, false) : nullptr;
+    if (!c || index < 0 || index >= c->count) return false;
+    out.out = c->msgs[index].out;
+    out.status = c->msgs[index].status;
+    strncpy(out.text, c->msgs[index].text, sizeof(out.text) - 1);
+    out.text[sizeof(out.text) - 1] = 0;
+    return true;
+}
+
+bool mcnSendDm(int slot, const char *text) { return active && mcMesh && mcMesh->queueDm(slot, text); }
+
+int mcnUnread(int slot)
+{
+    McMesh::Conv *c = mcMesh ? mcMesh->convFor(slot, false) : nullptr;
+    return c ? c->unread : 0;
+}
+
+int mcnUnreadTotal()
+{
+    int t = 0;
+    if (mcMesh) for (int i = 0; i < CONTACT_SLOTS; i++) if (mcMesh->convs[i]) t += mcMesh->convs[i]->unread;
+    return t;
+}
+
+void mcnMarkRead(int slot)
+{
+    McMesh::Conv *c = mcMesh ? mcMesh->convFor(slot, false) : nullptr;
+    if (c) c->unread = 0;
+}
+
+bool mcnPollDm(char *fromName, size_t n)
+{
+    if (!mcMesh || !mcMesh->newDm) return false;
+    mcMesh->newDm = false;
+    strncpy(fromName, mcMesh->dmFrom, n - 1);
+    fromName[n - 1] = 0;
+    return true;
+}
+
+void mcnSetClock(uint32_t epochSeconds)
+{
+    if (epochSeconds < 1735689600u) return;   // before 2025-01-01: not a real time
+    mcClock.setCurrentTime(epochSeconds);
 }
 
 const char *mcnNodeName() { return nodeName; }
