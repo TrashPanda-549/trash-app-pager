@@ -3,6 +3,7 @@
 #include <nvs.h>
 #include <nvs_flash.h>
 #include <vector>
+#include "hexutil.h"
 
 static const char *PATH = "/loot/settings.bak";
 static const char *TMP  = "/loot/settings.tmp";
@@ -36,29 +37,6 @@ static std::vector<Entry> listEntries()
     return out;
 }
 
-static String toHex(const uint8_t *d, size_t n)
-{
-    static const char *H = "0123456789abcdef";
-    String s;
-    s.reserve(n * 2);
-    for (size_t i = 0; i < n; i++) { s += H[d[i] >> 4]; s += H[d[i] & 15]; }
-    return s;
-}
-
-static int hexVal(char c) { return c >= '0' && c <= '9' ? c - '0' : (c >= 'a' && c <= 'f' ? c - 'a' + 10 : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1)); }
-
-static bool fromHex(const String &s, std::vector<uint8_t> &out)
-{
-    out.clear();
-    if (s.length() & 1) return false;
-    for (size_t i = 0; i < s.length(); i += 2) {
-        int a = hexVal(s[i]), b = hexVal(s[i + 1]);
-        if (a < 0 || b < 0) return false;
-        out.push_back((uint8_t)(a << 4 | b));
-    }
-    return true;
-}
-
 // One line per entry: namespace|key|type|value, where strings and blobs are hex and numbers are decimal.
 static bool dumpEntry(const Entry &e, String &line)
 {
@@ -76,12 +54,12 @@ static bool dumpEntry(const Entry &e, String &line)
     case NVS_TYPE_STR: {
         size_t n = 0;
         ok = nvs_get_str(h, e.key, nullptr, &n) == ESP_OK && n > 0 && n < 1024;
-        if (ok) { std::vector<char> b(n); ok = nvs_get_str(h, e.key, b.data(), &n) == ESP_OK; if (ok) v = toHex((const uint8_t *)b.data(), n - 1); }
+        if (ok) { std::vector<char> b(n); ok = nvs_get_str(h, e.key, b.data(), &n) == ESP_OK; if (ok) v = hexEncode((const uint8_t *)b.data(), n - 1).c_str(); }
         t = "str"; break; }
     case NVS_TYPE_BLOB: {
         size_t n = 0;
         ok = nvs_get_blob(h, e.key, nullptr, &n) == ESP_OK && n < 1024;
-        if (ok) { std::vector<uint8_t> b(n ? n : 1); ok = nvs_get_blob(h, e.key, b.data(), &n) == ESP_OK; if (ok) v = toHex(b.data(), n); }
+        if (ok) { std::vector<uint8_t> b(n ? n : 1); ok = nvs_get_blob(h, e.key, b.data(), &n) == ESP_OK; if (ok) v = hexEncode(b.data(), n).c_str(); }
         t = "blob"; break; }
     default: ok = false;   // 64-bit values aren't used by this app
     }
@@ -135,7 +113,7 @@ bool settingsRestoreIfEmpty()
         else if (type == "i32") e = nvs_set_i32(h, key.c_str(), (int32_t)strtol(val.c_str(), nullptr, 10));
         else if (type == "str" || type == "blob") {
             std::vector<uint8_t> raw;
-            if (fromHex(val, raw)) {
+            if (hexDecode(val.c_str(), raw)) {
                 if (type == "str") { raw.push_back(0); e = nvs_set_str(h, key.c_str(), (const char *)raw.data()); }
                 else e = nvs_set_blob(h, key.c_str(), raw.data(), raw.size());
             }

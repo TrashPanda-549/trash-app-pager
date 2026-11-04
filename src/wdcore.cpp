@@ -9,7 +9,7 @@
 // ---- wire format of the C5 Wardriver node protocol (see wdcore.h) ----
 static const uint8_t  ESPNOW_CHANNEL = 6;
 static const char     MAGIC[4] = {'E', 'N', 'O', 'W'};
-static const int      TEXT_MAX = 200;
+static const int      TEXT_MAX = WD_TEXT_MAX;
 // Types 1-5 are the C5 Wardriver protocol. Biscuit nodes use the same packet layout plus a few more
 // types: 7 = node hello (firmware string), 10 = channel config from the Core ("channels=..;dwell=80"),
 // 11 = node's ack of that, 15 = node's ack of the role message. Type 5 doubles as the Core's "role"
@@ -122,8 +122,7 @@ static void topologyChanged()
     int k = 0;
     for (auto &nd : nodes) {
         if (!nd.active) continue;
-        nd.startIdx = (uint8_t)((k * NUM_CH) / n);
-        nd.endIdx   = (uint8_t)((((k + 1) * NUM_CH) / n) - 1);
+        wdSplitChannels(k, n, NUM_CH, nd.startIdx, nd.endIdx);
         nd.dirty    = true;
         k++;
     }
@@ -274,41 +273,6 @@ static void removeStale()
     if (changed) topologyChanged();
 }
 
-// "BSSID,SSID,security,channel,RSSI,W" (or B for BLE). Parsed from the right so an SSID containing
-// commas still comes through; a BLE row has an empty SSID.
-static bool parseLine(const char *text, size_t n, WdRecord &out)
-{
-    char buf[TEXT_MAX + 1];
-    if (n > TEXT_MAX) n = TEXT_MAX;
-    memcpy(buf, text, n);
-    buf[n] = 0;
-    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
-
-    char *c1 = strchr(buf, ',');
-    if (!c1) return false;
-    char *c[4];                         // the last four commas, c[3] is the final one
-    char *p = buf + n;
-    for (int k = 3; k >= 0; k--) {
-        while (p > buf && *p != ',') p--;
-        if (*p != ',') return false;
-        c[k] = p;
-        p--;
-        if (p < buf) { if (k) return false; }
-    }
-    if (c[0] <= c1) return false;       // fewer than the 5 commas a record has
-
-    *c1 = 0; c[0][0] = 0; c[1][0] = 0; c[2][0] = 0; c[3][0] = 0;
-    unsigned b[6];
-    if (sscanf(buf, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return false;
-    for (int i = 0; i < 6; i++) out.bssid[i] = (uint8_t)b[i];
-    snprintf(out.ssid, sizeof(out.ssid), "%s", c1 + 1);
-    snprintf(out.security, sizeof(out.security), "%s", c[0] + 1);
-    out.channel = atoi(c[1] + 1);
-    out.rssi    = atoi(c[2] + 1);
-    out.ble     = c[3][1] == 'B';
-    return true;
-}
-
 // ---- public ----
 bool wdcoreBegin()
 {
@@ -380,7 +344,7 @@ bool wdcorePoll(WdRecord &out)
             size_t n = m->len < avail ? m->len : avail;
             int s = findNode(p.src);
             if (s >= 0) { nodes[s].lastMs = now; nodes[s].gotData = true; }   // a node that only talks stays alive
-            if (n <= TEXT_MAX && parseLine(m->text, n, out)) {
+            if (n <= TEXT_MAX && wdParseLine(m->text, n, out)) {
                 memcpy(out.nodeMac, p.src, 6);
                 if (s >= 0) nodes[s].records++;
                 haveRecord = true;

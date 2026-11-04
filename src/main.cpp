@@ -29,6 +29,7 @@
 #include "wdcore.h"
 #include "wdupload.h"
 #include "settings_backup.h"
+#include "wigle_auth.h"
 #include <vector>
 
 #ifndef APP_VERSION
@@ -3624,26 +3625,6 @@ static void coreStop()
     coreCloseFile();
     coreListening = false;
     toast("#" HEX_MAG " STOPPED#");
-}
-
-// The C5 node labels security its own way ("[WPA2_PSK]"); WiGLE's CSV uses capability strings like
-// "[WPA2-PSK-CCMP][ESS]". Anything not in the table (BLE rows, already-standard labels) passes through.
-static const char *wigleAuth(const char *s)
-{
-    static const struct { const char *from, *to; } MAP[] = {
-        {"[OPEN]",           "[ESS]"},
-        {"[WEP]",            "[WEP][ESS]"},
-        {"[WPA_PSK]",        "[WPA-PSK-TKIP][ESS]"},
-        {"[WPA2_PSK]",       "[WPA2-PSK-CCMP][ESS]"},
-        {"[WPA_WPA2_PSK]",   "[WPA-PSK-TKIP][WPA2-PSK-CCMP][ESS]"},
-        {"[WPA2]",           "[WPA2-EAP-CCMP][ESS]"},     // the C5 node uses this label for WPA2-Enterprise
-        {"[WPA2_ENTERPRISE]","[WPA2-EAP-CCMP][ESS]"},     // Biscuit's label for the same
-        {"[WPA3_PSK]",       "[WPA3-SAE-CCMP][ESS]"},
-        {"[WPA2_WPA3_PSK]",  "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]"},
-        {"[WAPI_PSK]",       "[WAPI-PSK][ESS]"},
-    };
-    for (const auto &m : MAP) if (strcmp(s, m.from) == 0) return m.to;
-    return s;
 }
 
 // Records that arrive while there's no GPS fix (or no SD card) are held here and written, at the

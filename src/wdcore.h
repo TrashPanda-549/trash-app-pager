@@ -7,18 +7,9 @@
 // handshake and returns decoded records, so nothing slow runs in the Wi-Fi task.
 #pragma once
 #include <Arduino.h>
+#include "wdcore_parse.h"   // WdRecord and the record parser
 
 static const int WDCORE_MAX_NODES = 20;
-
-struct WdRecord {
-    uint8_t  bssid[6];
-    bool     ble;
-    char     ssid[33];
-    char     security[40];
-    int      channel;
-    int      rssi;
-    uint8_t  nodeMac[6];
-};
 
 struct WdNodeInfo {
     uint8_t  mac[6];
