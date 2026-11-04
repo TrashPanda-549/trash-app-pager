@@ -210,7 +210,7 @@ void menuShow()
     refreshWifiIcon();
 }
 
-int menuLoop(char key, int wheel, bool press, const char *gps, bool sdOk)
+int menuLoop(char key, int wheel, bool press, const char *gps, bool sdOk, int battPct, bool charging)
 {
     int n = curCount();
     int &sel = (level_ == MENU_CATS) ? catSel_ : appSel_;
@@ -225,9 +225,14 @@ int menuLoop(char key, int wheel, bool press, const char *gps, bool sdOk)
 
     refreshWifiIcon();
 
-    static char last[48];
-    char now[48];
-    snprintf(now, sizeof(now), "#" HEX_DIM " GPS# %s   #" HEX_DIM " SD# %s", gps, sdOk ? "OK" : "NONE");
+    static char last[80];
+    char now[80];
+    char bat[24] = "";
+    if (battPct >= 0) {   // red at 15% or less unless it is charging
+        bool low = battPct <= 15 && !charging;
+        snprintf(bat, sizeof(bat), "   #%s BAT# %d%%%s", low ? HEX_RED : HEX_DIM, battPct, charging ? "+" : "");
+    }
+    snprintf(now, sizeof(now), "#" HEX_DIM " GPS# %s   #" HEX_DIM " SD# %s%s", gps, sdOk ? "OK" : "NONE", bat);
     if (strcmp(now, last) != 0) {
         strcpy(last, now);
         lv_label_set_text(statusLabel_, now);

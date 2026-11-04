@@ -290,6 +290,19 @@ static ScanStats scanStats[SM_COUNT];
 // "Home Wi-Fi" offer: when Wardrive hears the network saved in /loot/network.csv and files are waiting,
 // the header offers U to jump to WD UPLOAD and start sending.
 static bool homeHeard = false, homeChecked = false, homeOffer = false, jumpToUpload = false, upAutoStart = false;
+
+// Battery, refreshed every 10 s from the fuel gauge. -1 = not read yet.
+static int  battPct = -1;
+static bool battCharging = false;
+static uint32_t battReadMs = 0;
+static bool battLow() { return battPct >= 0 && battPct <= 15 && !battCharging; }
+static void batteryTick()
+{
+    if (battReadMs && millis() - battReadMs < 10000) return;
+    battReadMs = millis();
+    if (instance.gauge.refresh()) battPct = instance.gauge.getStateOfCharge();
+    battCharging = instance.ppm.isCharging();
+}
 static int  homePending = 0;
 static int       scanModeSel = SM_PASSIVE;     // chosen mode (remembered across reboots)
 
@@ -634,6 +647,7 @@ static void updateUi()
     lv_label_set_text_fmt(headLabel, "#%s %s#  #%s %s#",
         logging ? HEX_CYAN : HEX_MAG, logging ? "LOGGING" : "STOPPED", fixCol, fix);
     if (!sdOk) lv_label_set_text(headLabel, "#" HEX_RED " NO SD CARD - NOT SAVING#");
+    else if (battLow()) lv_label_set_text_fmt(headLabel, "#" HEX_RED " LOW BATTERY %d%%#", battPct);
     else if (homeOffer && logging) lv_label_set_text_fmt(headLabel, "#" HEX_GREEN " HOME WI-FI: U UPLOADS (%d)#", homePending);
     if (millis() < toastUntil) lv_label_set_text(headLabel, toastText);
     // "142" logged networks, plus "(+7)" heard but not logged yet because there was no fix.
@@ -3731,6 +3745,7 @@ static void coreUpdateUi()
     lv_label_set_text_fmt(coreHead, "#%s %s#  #%s %s#",
         coreListening ? HEX_CYAN : HEX_MAG, coreListening ? "CORE" : "STOPPED", fixCol, fix);
     if (!sdOk) lv_label_set_text(coreHead, "#" HEX_RED " NO SD CARD - NOT SAVING#");
+    else if (battLow()) lv_label_set_text_fmt(coreHead, "#" HEX_RED " LOW BATTERY %d%%#", battPct);
     if (millis() < toastUntil) lv_label_set_text(coreHead, toastText);
 
     char mac[18];
@@ -4206,7 +4221,7 @@ static int activeApp = -1;   // -1 = main menu
 
 // Shown while the rest of setup() runs, so the boot time is spent on this instead of adding to it.
 // Held for at least SPLASH_MIN_MS so a fast boot doesn't flash it by unnoticed.
-static const uint32_t SPLASH_MIN_MS = 1200;
+static const uint32_t SPLASH_MIN_MS = 700;
 
 // Same layout every other screen uses: 249x222 art on the left, a divider, a panel on the right -
 // so the boot screen reads as part of the same system instead of a one-off splash design.
@@ -4414,12 +4429,18 @@ void loop()
     if (pmkScanning) pmkHandleScanResult();     // same, for the PMKID capture app's target picker
     if (setWifiScanning) setWifiHandleScanResult(); // same, for Settings' Wi-Fi AP picker
 
+    batteryTick();
+
     // Join a known Wi-Fi by itself, but only from the main menu: an app that opens takes over the radio.
     if (activeApp < 0) autoWifiTick(); else autoWifiStop();
 
     if (activeApp < 0) {
-        const char *gps = fixGood() ? "FIX" : (instance.gps.location.isValid() ? "WEAK" : "NO FIX");
-        int pick = menuLoop(c, wheel, press, gps, sdOk);
+        char gps[16];   // fix word plus the satellite count when there is one
+        unsigned sats = instance.gps.satellites.isValid() ? (unsigned)instance.gps.satellites.value() : 0u;
+        if (fixGood()) snprintf(gps, sizeof(gps), "FIX %u", sats);
+        else if (instance.gps.location.isValid()) snprintf(gps, sizeof(gps), "WEAK %u", sats);
+        else snprintf(gps, sizeof(gps), "NO FIX");
+        int pick = menuLoop(c, wheel, press, gps, sdOk, battPct, battCharging);
         if (pick >= 0) {
             activeApp = pick;
             APPS[pick].enter();

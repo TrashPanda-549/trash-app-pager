@@ -15,4 +15,5 @@ void menuBuild(const App *apps, int appCount, const MenuCategory *cats, int catC
 void menuShow();   // loads the menu screen at whatever level/selection it was last left on
 // Call every pass of loop() while the menu is showing. gps is a short status such as "FIX".
 // Returns the index (into `apps`) of the app to open, or -1.
-int  menuLoop(char key, int wheel, bool press, const char *gps, bool sdOk);
+// battPct is the battery charge in percent (-1 = unknown); charging adds a '+'.
+int  menuLoop(char key, int wheel, bool press, const char *gps, bool sdOk, int battPct = -1, bool charging = false);
