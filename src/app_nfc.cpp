@@ -23,6 +23,9 @@ static char     nfcUidHex[24];
 static char     nfcTypeName[48];
 static uint8_t  nfcSak = 0;
 static uint16_t nfcAtqa = 0;
+static bool     nfcDumpable = false;     // current tag is a Type 2 (NTAG/Ultralight) that can be dumped
+static char     nfcDumpMsg[48] = "";
+static uint8_t  nfcDumpBuf[1024];
 static rfalNfcDiscoverParam nfcDiscParam;
 static lv_obj_t *nfcScr, *nfcHead, *nfcInfo, *nfcHint;
 static lv_obj_t *nfcUidLabel, *nfcTypeLabel, *nfcNote;
@@ -41,6 +44,30 @@ static void nfcStartDiscovery()
     nfcDiscParam.totalDuration = 1000;
     nfcDiscParam.devLimit = 1;
     NFCReader.rfalNfcDiscover(&nfcDiscParam);
+}
+
+// Dumps a Type 2 tag (NTAG / MIFARE Ultralight) page by page with the standard READ command (no keys,
+// no Crypto1 - this library has no MIFARE Classic support). Saves the raw bytes to /loot/nfc/.
+static void nfcDumpT2T()
+{
+    int total = 0;
+    for (int blk = 0; blk < 256 && total + 16 <= (int)sizeof(nfcDumpBuf); blk += 4) {
+        uint8_t buf[32]; uint16_t rcv = 0;
+        if (NFCReader.rfalT2TPollerRead((uint8_t)blk, buf, sizeof(buf), &rcv) != ST_ERR_NONE) break;
+        if (rcv < 16) break;              // short read: past the end of the tag
+        memcpy(nfcDumpBuf + total, buf, 16);
+        total += 16;
+    }
+    if (total <= 0) { snprintf(nfcDumpMsg, sizeof(nfcDumpMsg), "DUMP FAILED"); return; }
+    if (!sdOk)      { snprintf(nfcDumpMsg, sizeof(nfcDumpMsg), "%dB read (NO SD)", total); return; }
+    SD.mkdir("/loot/nfc");
+    char path[40];
+    for (int i = 1; i < 10000; i++) { snprintf(path, sizeof(path), "/loot/nfc/tag-%04d.bin", i); if (!SD.exists(path)) break; }
+    File f = SD.open(path, FILE_WRITE);
+    if (!f) { snprintf(nfcDumpMsg, sizeof(nfcDumpMsg), "WRITE FAILED"); return; }
+    f.write(nfcDumpBuf, total);
+    f.close();
+    snprintf(nfcDumpMsg, sizeof(nfcDumpMsg), "SAVED %dB %s", total, path + 10);   // drop "/loot/nfc/"
 }
 
 static void nfcUpdateUi()
@@ -62,12 +89,15 @@ static void nfcUpdateUi()
     }
     lv_label_set_text_fmt(nfcUidLabel, "#" HEX_GREEN " %s#", nfcUidHex);
     lv_label_set_text_fmt(nfcTypeLabel, "#" HEX_CYAN " %s#", nfcTypeName);
+    char extra[96];
+    if (nfcDumpMsg[0]) snprintf(extra, sizeof(extra), "\n#" HEX_GREEN " %s#", nfcDumpMsg);
+    else extra[0] = 0;
     lv_label_set_text_fmt(nfcNote,
-        "ATQA %04X   SAK %02X\n\n"
-        "#" HEX_DIM " Type is a guess from the SAK byte,#\n"
-        "#" HEX_DIM " not a certainty. UID only - no#\n"
-        "#" HEX_DIM " sector data or keys were read.#",
-        nfcAtqa, nfcSak);
+        "ATQA %04X   SAK %02X\n\n%s%s",
+        nfcAtqa, nfcSak,
+        nfcDumpable ? "#" HEX_YEL " Type 2 tag - PRESS to dump its pages to SD.#"
+                    : "#" HEX_DIM " UID + type only (not a Type 2 tag).#",
+        extra);
 }
 
 void nfcBuildUi()
@@ -91,7 +121,7 @@ void nfcBuildUi()
     nfcHint = lv_label_create(nfcScr);
     lv_obj_set_style_text_font(nfcHint, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(nfcHint, lv_color_hex(C_DIM), 0);
-    lv_label_set_text(nfcHint, "READ-ONLY   NEVER WRITES");
+    lv_label_set_text(nfcHint, "T2: PRESS DUMPS TO SD   TAG READ-ONLY");
     lv_obj_align(nfcHint, LV_ALIGN_BOTTOM_LEFT, 5, -5);
 
     themeDivider(nfcScr);
@@ -130,6 +160,8 @@ static void nfcEnter()
 {
     nfcPhase = NFC_WAITING;
     nfcReadCount = 0;
+    nfcDumpable = false;
+    nfcDumpMsg[0] = 0;
     ::instance.powerControl(POWER_NFC, true);
     nfcHwOk = (NFCReader.rfalNfcInitialize() == ST_ERR_NONE);
     if (nfcHwOk) nfcStartDiscovery();
@@ -145,7 +177,7 @@ static void nfcLeave()
 
 static bool nfcBack() { return false; }
 
-static void nfcLoop(char /*c*/, int /*wheel*/, bool /*press*/)
+static void nfcLoop(char /*c*/, int /*wheel*/, bool press)
 {
     if (nfcHwOk) {
         NFCReader.rfalNfcWorker();
@@ -164,15 +196,22 @@ static void nfcLoop(char /*c*/, int /*wheel*/, bool /*press*/)
                     nfcAtqa = ((uint16_t)dev->dev.nfca.sensRes.platformInfo << 8) | dev->dev.nfca.sensRes.anticollisionInfo;
                     const char *n = nfcSakName(nfcSak);
                     snprintf(nfcTypeName, sizeof(nfcTypeName), "%s", n ? n : "NFC-A (unrecognized SAK)");
+                    nfcDumpable = (nfcSak == 0x00);   // Type 2 (NTAG / Ultralight) have SAK 0x00
+                    nfcDumpMsg[0] = 0;
                     nfcReadCount++;
                     nfcPhase = NFC_SHOWING;
                     nfcShowSinceMs = millis();
                 }
             }
-        } else if (millis() - nfcShowSinceMs > NFC_SHOW_MS) {
-            NFCReader.rfalNfcDeactivate(false);
-            nfcStartDiscovery();
-            nfcPhase = NFC_WAITING;
+        } else {   // NFC_SHOWING
+            if (press && nfcDumpable) {
+                nfcDumpT2T();
+                nfcShowSinceMs = millis();   // keep the result on screen
+            } else if (millis() - nfcShowSinceMs > NFC_SHOW_MS) {
+                NFCReader.rfalNfcDeactivate(false);
+                nfcStartDiscovery();
+                nfcPhase = NFC_WAITING;
+            }
         }
     }
 
@@ -184,8 +223,8 @@ static void nfcLoop(char /*c*/, int /*wheel*/, bool /*press*/)
 }
 
 const App appNfc = {
-    "NFC INSPECT", "TAG READER",
-    "Reads an ISO14443-A tag's UID and guesses its type from the SAK byte (MIFARE Classic/Ultralight/NTAG/Type 4). Read-only - never writes, never reads sector data or keys.",
+    "NFC INSPECT", "TAG READER + T2 DUMP",
+    "Reads an ISO14443-A tag's UID and type from the SAK byte. For a Type 2 tag (NTAG / Ultralight), press to dump its pages to /loot/nfc/ (standard READ, no keys). No MIFARE Classic (no Crypto1 in this library). Never writes to tags.",
     nfcEnter, nfcLeave, nfcLoop, nfcBack
 };
 

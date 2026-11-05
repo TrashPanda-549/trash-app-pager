@@ -9,6 +9,15 @@
 #include "../src/mc_util.h"
 #include "../src/pmkid_util.h"
 #include "../src/psram_alloc.h"
+#include "../src/deauth_parse.h"
+#include "../src/probe_parse.h"
+#include "../src/frame_build.h"
+#include "../src/pcap.h"
+#include "../src/wpa_crack.h"
+#include "../src/eapol_parse.h"
+#include "../src/sta_parse.h"
+#include "../src/karma_parse.h"
+#include "../src/rsn_parse.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -345,6 +354,330 @@ static void testPsramAlloc()
     CHECK(vec[250] == 500);
 }
 
+static void testDeauth()
+{
+    uint8_t dst[6]   = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t src[6]   = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    uint8_t bssid[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    uint8_t f[26]    = {0};
+    memcpy(f + 4,  dst,   6);
+    memcpy(f + 10, src,   6);
+    memcpy(f + 16, bssid, 6);
+    f[24] = 0x07; f[25] = 0x00;   // reason 7
+
+    DeauthFrame out;
+
+    // deauth (management subtype 12)
+    f[0] = 0xC0;
+    CHECK(deauthParse(f, sizeof(f), out));
+    CHECK(out.isDeauth);
+    CHECK(memcmp(out.dst, dst, 6) == 0);
+    CHECK(memcmp(out.src, src, 6) == 0);
+    CHECK(memcmp(out.bssid, bssid, 6) == 0);
+    CHECK(out.reason == 7);
+
+    // disassoc (management subtype 10)
+    f[0] = 0xA0;
+    CHECK(deauthParse(f, sizeof(f), out));
+    CHECK(!out.isDeauth);
+    CHECK(out.reason == 7);
+
+    // reason code is little-endian across both bytes
+    f[24] = 0x01; f[25] = 0x02;
+    CHECK(deauthParse(f, sizeof(f), out) && out.reason == 0x0201);
+
+    // other frame types are not a deauth/disassoc
+    f[0] = 0x80; CHECK(!deauthParse(f, sizeof(f), out));   // beacon (subtype 8)
+    f[0] = 0x50; CHECK(!deauthParse(f, sizeof(f), out));   // probe response (subtype 5)
+    f[0] = 0xB0; CHECK(!deauthParse(f, sizeof(f), out));   // auth (subtype 11)
+    f[0] = 0x08; CHECK(!deauthParse(f, sizeof(f), out));   // data frame (type 2)
+
+    // a frame too short to hold a reason code still parses; reason reads 0
+    f[0] = 0xC0;
+    CHECK(deauthParse(f, 24, out) && out.isDeauth && out.reason == 0);
+
+    // anything shorter than a management header is rejected
+    CHECK(!deauthParse(f, 23, out));
+    CHECK(!deauthParse(f, 0, out));
+}
+
+static void testProbe()
+{
+    uint8_t mac[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02};
+    uint8_t f[64]  = {0};
+    f[0] = 0x40;                    // management (type 0), probe request (subtype 4)
+    memcpy(f + 10, mac, 6);         // addr2 = client
+
+    ProbeReq out;
+
+    // directed probe naming "MyNet"
+    f[24] = 0x00;                   // SSID element tag
+    f[25] = 5;                      // length
+    memcpy(f + 26, "MyNet", 5);
+    CHECK(probeParse(f, 31, out));
+    CHECK(memcmp(out.mac, mac, 6) == 0);
+    CHECK(out.hasSsid && strcmp(out.ssid, "MyNet") == 0);
+
+    // broadcast probe: SSID element present but empty
+    f[25] = 0;
+    CHECK(probeParse(f, 26, out));
+    CHECK(!out.hasSsid && out.ssid[0] == 0 && memcmp(out.mac, mac, 6) == 0);
+
+    // a full-length 32-byte SSID fits exactly
+    f[25] = 32;
+    memset(f + 26, 'A', 32);
+    CHECK(probeParse(f, 26 + 32, out));
+    CHECK(out.hasSsid && strlen(out.ssid) == 32);
+
+    // an SSID length that overruns the frame is ignored, but the client MAC still reports
+    f[25] = 32;
+    CHECK(probeParse(f, 40, out));          // claims 32 bytes, only 14 present
+    CHECK(!out.hasSsid && memcmp(out.mac, mac, 6) == 0);
+
+    // a length above the 32-byte maximum is treated as no SSID
+    f[25] = 50;
+    CHECK(probeParse(f, 64, out) && !out.hasSsid);
+
+    // other frame types are not probe requests
+    f[0] = 0x80; CHECK(!probeParse(f, 64, out));   // beacon (subtype 8)
+    f[0] = 0xC0; CHECK(!probeParse(f, 64, out));   // deauth (subtype 12)
+    f[0] = 0x08; CHECK(!probeParse(f, 64, out));   // data frame (type 2)
+
+    // a header with no tagged parameters still parses as a (broadcast) probe
+    f[0] = 0x40;
+    CHECK(probeParse(f, 24, out) && !out.hasSsid && memcmp(out.mac, mac, 6) == 0);
+
+    // runt shorter than a management header is rejected
+    CHECK(!probeParse(f, 23, out));
+}
+
+static void testFrames()
+{
+    uint8_t ap[6]    = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t bssid[6] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+    uint8_t f[FB_BEACON_MAX];
+
+    // deauth frame layout
+    size_t dn = buildDeauth(f, ap, bcast, 7);
+    CHECK(dn == 26 && dn == FB_DEAUTH_LEN);
+    CHECK(f[0] == 0xC0 && f[1] == 0x00);
+    CHECK(memcmp(f + 4, bcast, 6) == 0);     // addr1 receiver
+    CHECK(memcmp(f + 10, ap, 6) == 0);       // addr2 transmitter
+    CHECK(memcmp(f + 16, ap, 6) == 0);       // addr3 BSSID
+    CHECK(f[24] == 7 && f[25] == 0);
+    buildDeauth(f, ap, bcast, 0x0201);
+    CHECK(f[24] == 0x01 && f[25] == 0x02);   // reason code little-endian
+
+    // beacon frame layout
+    size_t bn = buildBeacon(f, "Test", bssid, 6);
+    CHECK(f[0] == 0x80 && f[1] == 0x00);
+    CHECK(memcmp(f + 4, bcast, 6) == 0);     // addr1 broadcast
+    CHECK(memcmp(f + 10, bssid, 6) == 0);
+    CHECK(memcmp(f + 16, bssid, 6) == 0);
+    CHECK(f[36] == 0x00 && f[37] == 4);      // SSID element: tag 0, length 4
+    CHECK(memcmp(f + 38, "Test", 4) == 0);
+    CHECK(f[42] == 0x01 && f[43] == 8);      // supported-rates element: 8 rates
+    CHECK(f[52] == 0x03 && f[53] == 0x01 && f[54] == 6);   // DS param: channel 6
+    CHECK(bn == 55 && bn <= FB_BEACON_MAX);
+
+    // an empty SSID (broadcast beacon) shrinks the frame
+    size_t en = buildBeacon(f, "", bssid, 11);
+    CHECK(f[36] == 0x00 && f[37] == 0);
+    CHECK(f[38] == 0x01 && f[39] == 8);      // rates follow immediately
+    CHECK(f[48] == 0x03 && f[49] == 0x01 && f[50] == 11);
+    CHECK(en == 51);
+
+    // an over-long SSID is capped at 32 bytes
+    char big[64];
+    memset(big, 'A', sizeof(big));
+    big[63] = 0;
+    size_t gn = buildBeacon(f, big, bssid, 1);
+    CHECK(f[37] == 32);
+    CHECK(gn == (size_t)(36 + 2 + 32 + 10 + 3));
+}
+
+static void testPcap()
+{
+    uint8_t g[PCAP_GLOBAL_LEN];
+    pcapGlobalHeader(g, 2048, PCAP_DLT_IEEE802_11);
+    // magic 0xA1B2C3D4 little-endian
+    CHECK(g[0] == 0xD4 && g[1] == 0xC3 && g[2] == 0xB2 && g[3] == 0xA1);
+    CHECK(g[4] == 2 && g[5] == 0);          // version major 2
+    CHECK(g[6] == 4 && g[7] == 0);          // version minor 4
+    CHECK(g[16] == 0x00 && g[17] == 0x08);  // snaplen 2048 = 0x0800, little-endian
+    CHECK(g[20] == 105 && g[21] == 0);      // link type DLT_IEEE802_11
+
+    uint8_t r[PCAP_RECORD_LEN];
+    pcapRecordHeader(r, 0x11223344, 0x00000100, 60, 200);
+    CHECK(r[0] == 0x44 && r[1] == 0x33 && r[2] == 0x22 && r[3] == 0x11);   // ts_sec LE
+    CHECK(r[4] == 0x00 && r[5] == 0x01 && r[6] == 0x00 && r[7] == 0x00);   // ts_usec LE
+    CHECK(r[8] == 60 && r[9] == 0);         // incl_len
+    CHECK(r[12] == 200 && r[13] == 0);      // orig_len
+}
+
+static int hexNib(char ch)
+{
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return 0;
+}
+static bool hexEq(const uint8_t *d, size_t n, const char *h)
+{
+    for (size_t i = 0; i < n; i++)
+        if ((uint8_t)((hexNib(h[i*2]) << 4) | hexNib(h[i*2+1])) != d[i]) return false;
+    return true;
+}
+
+static void testWpa()
+{
+    // primitives against published vectors (FIPS 180-1, RFC 2202, RFC 6070)
+    uint8_t d[20];
+    wcSha1((const uint8_t *)"abc", 3, d);
+    CHECK(hexEq(d, 20, "a9993e364706816aba3e25717850c26c9cd0d89d"));
+    wcHmacSha1((const uint8_t *)"Jefe", 4, (const uint8_t *)"what do ya want for nothing?", 28, d);
+    CHECK(hexEq(d, 20, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"));
+
+    uint8_t dk[20];
+    wcPbkdf2Sha1((const uint8_t *)"password", 8, (const uint8_t *)"salt", 4, 1, dk, 20);
+    CHECK(hexEq(dk, 20, "0c60c80f961f0e71f3a9b524af6012062fe037a6"));
+    wcPbkdf2Sha1((const uint8_t *)"password", 8, (const uint8_t *)"salt", 4, 2, dk, 20);
+    CHECK(hexEq(dk, 20, "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"));
+    wcPbkdf2Sha1((const uint8_t *)"password", 8, (const uint8_t *)"salt", 4, 4096, dk, 20);
+    CHECK(hexEq(dk, 20, "4b007901b765489abead49d926f721d065a429c1"));
+
+    // craft an EAPOL-Key message 2 inside an 802.11 data frame and parse it
+    uint8_t aa[6] = {0x00,0x11,0x22,0x33,0x44,0x55}, sa[6] = {0x66,0x77,0x88,0x99,0xAA,0xBB};
+    uint8_t snonce[32], anonce[32];
+    for (int i = 0; i < 32; i++) { snonce[i] = (uint8_t)(0x02 + i); anonce[i] = (uint8_t)(0xA0 + i); }
+
+    uint8_t f[131];
+    memset(f, 0, sizeof(f));
+    f[0] = 0x08; f[1] = 0x01;                         // data frame, toDS
+    memcpy(f + 4, aa, 6); memcpy(f + 10, sa, 6); memcpy(f + 16, aa, 6);
+    const uint8_t llc[8] = {0xAA,0xAA,0x03,0x00,0x00,0x00,0x88,0x8E};
+    memcpy(f + 24, llc, 8);
+    size_t e = 32;
+    f[e+1] = 3; f[e+3] = 95;                          // EAPOL type=key, body length 95
+    f[e+4] = 2;                                       // RSN key descriptor
+    f[e+5] = 0x01; f[e+6] = 0x0A;                     // Key Info: MIC + pairwise + version 2
+    f[e+8] = 0x10;                                    // key length 16
+    memcpy(f + e + 17, snonce, 32);                   // SNonce
+
+    EapolKey k = eapolParse(f, sizeof(f));
+    CHECK(k.valid && k.version == 2 && k.mic && k.pairwise && !k.ack);
+    CHECK(memcmp(k.nonce, snonce, 32) == 0);
+    CHECK(k.eapolOffset == 32 && k.eapolLen == 99 && k.micFieldOffset == 113);
+    CHECK(memcmp(k.a1, aa, 6) == 0 && memcmp(k.a2, sa, 6) == 0);
+
+    // MIC check with a chosen KCK over the (MIC-zeroed) frame
+    uint8_t kck[16]; for (int i = 0; i < 16; i++) kck[i] = (uint8_t)(i + 1);
+    uint8_t mic[20]; wcHmacSha1(kck, 16, f + e, 99, mic);
+    CHECK(wcWpaMicOk(kck, f + e, 99, mic));
+    uint8_t badkck[16]; memset(badkck, 0xEE, 16);
+    CHECK(!wcWpaMicOk(badkck, f + e, 99, mic));
+
+    // full chain: derive the real KCK from a passphrase, then the handshake test must accept only it
+    const char *ssid = "testnet", *pass = "password123";
+    uint8_t pmk[32]; wcWpaPmk(pass, ssid, pmk);
+    uint8_t rkck[16]; wcWpaKck(pmk, aa, sa, anonce, snonce, rkck);
+    uint8_t m2[99]; memcpy(m2, f + e, 99);
+    uint8_t rmic[20]; wcHmacSha1(rkck, 16, m2, 99, rmic);
+    CHECK(wcWpaTest(pass, ssid, aa, sa, anonce, snonce, m2, 99, rmic));
+    CHECK(!wcWpaTest("wrongpass", ssid, aa, sa, anonce, snonce, m2, 99, rmic));
+}
+
+static void testStaKarma()
+{
+    uint8_t bssid[6]  = {0xAA,0xBB,0xCC,0xDD,0xEE,0xFF};
+    uint8_t client[6] = {0x12,0x22,0x33,0x44,0x55,0x66};   // unicast (low bit of first octet clear)
+    uint8_t f[64];
+
+    // data frame, client -> AP (toDS): addr1 = BSSID, addr2 = client
+    memset(f, 0, sizeof(f));
+    f[0] = 0x08; f[1] = 0x01;
+    memcpy(f + 4, bssid, 6); memcpy(f + 10, client, 6);
+    StaInfo s = staParse(f, 30);
+    CHECK(s.valid && memcmp(s.bssid, bssid, 6) == 0 && memcmp(s.client, client, 6) == 0);
+
+    // AP -> client (fromDS): addr1 = client, addr2 = BSSID
+    f[1] = 0x02;
+    memcpy(f + 4, client, 6); memcpy(f + 10, bssid, 6);
+    s = staParse(f, 30);
+    CHECK(s.valid && memcmp(s.bssid, bssid, 6) == 0 && memcmp(s.client, client, 6) == 0);
+
+    // ad-hoc (0/0) and WDS (1/1) are skipped
+    f[1] = 0x00; CHECK(!staParse(f, 30).valid);
+    f[1] = 0x03; CHECK(!staParse(f, 30).valid);
+
+    // a multicast client address is not a station
+    f[1] = 0x01; memcpy(f + 4, bssid, 6);
+    uint8_t mc[6] = {0x01,0x00,0x5E,0x00,0x00,0x01}; memcpy(f + 10, mc, 6);
+    CHECK(!staParse(f, 30).valid);
+
+    // a management frame is not a data frame
+    f[0] = 0x80; CHECK(!staParse(f, 30).valid);
+    f[0] = 0x08; CHECK(!staParse(f, 20).valid);   // too short
+
+    // probe response carrying an SSID
+    memset(f, 0, sizeof(f));
+    f[0] = 0x50;                                   // management, subtype 5
+    memcpy(f + 16, bssid, 6);
+    f[36] = 0x00; f[37] = 4; memcpy(f + 38, "Test", 4);
+    ProbeResp r = probeRespParse(f, 42);
+    CHECK(r.valid && memcmp(r.bssid, bssid, 6) == 0 && strcmp(r.ssid, "Test") == 0);
+
+    // wildcard (empty) SSID still parses
+    f[37] = 0;
+    r = probeRespParse(f, 38);
+    CHECK(r.valid && r.ssid[0] == 0);
+
+    // a beacon (subtype 8) is not a probe response
+    f[0] = 0x80; CHECK(!probeRespParse(f, 42).valid);
+}
+
+static void testPmf()
+{
+    uint8_t bssid[6] = {0xAA,0xBB,0xCC,0xDD,0xEE,0xFF};
+    // beacon with SSID "Net" then an RSN IE; RSN Capabilities in the last 2 data bytes
+    uint8_t rsn[20] = {0x01,0x00, 0x00,0x0F,0xAC,0x04, 0x01,0x00, 0x00,0x0F,0xAC,0x04,
+                       0x01,0x00, 0x00,0x0F,0xAC,0x02, 0x00,0x00};
+    uint8_t f[80];
+
+    auto build = [&](uint16_t caps, bool withRsn) {
+        memset(f, 0, sizeof(f));
+        f[0] = 0x80;                          // beacon
+        memcpy(f + 16, bssid, 6);
+        f[36] = 0x00; f[37] = 3; memcpy(f + 38, "Net", 3);
+        if (withRsn) {
+            rsn[18] = (uint8_t)(caps & 0xFF); rsn[19] = (uint8_t)(caps >> 8);
+            f[41] = 0x30; f[42] = 20; memcpy(f + 43, rsn, 20);
+        }
+    };
+
+    build(0x00C0, true);   // MFPR + MFPC
+    PmfInfo o = pmfParse(f, 63);
+    CHECK(o.valid && o.hasRsn && o.mfpc && o.mfpr);
+    CHECK(strcmp(o.ssid, "Net") == 0 && memcmp(o.bssid, bssid, 6) == 0);
+
+    build(0x0080, true);   // capable only
+    o = pmfParse(f, 63);
+    CHECK(o.hasRsn && o.mfpc && !o.mfpr);
+
+    build(0x0000, true);   // RSN but no PMF
+    o = pmfParse(f, 63);
+    CHECK(o.hasRsn && !o.mfpc && !o.mfpr);
+
+    build(0, false);       // open: SSID only, no RSN
+    o = pmfParse(f, 41);
+    CHECK(o.valid && !o.hasRsn && strcmp(o.ssid, "Net") == 0);
+
+    f[0] = 0x08;           // a data frame is not a beacon
+    CHECK(!pmfParse(f, 63).valid);
+}
+
+
 int main()
 {
     testParse();
@@ -356,6 +689,13 @@ int main()
     testMcFilterAndNote();
     testPmkid();
     testPsramAlloc();
+    testDeauth();
+    testProbe();
+    testFrames();
+    testPcap();
+    testWpa();
+    testStaKarma();
+    testPmf();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

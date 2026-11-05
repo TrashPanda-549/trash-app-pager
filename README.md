@@ -123,6 +123,11 @@ it as unreliable). Flashing over USB replaces Launcher.
   Settings, UPLOAD KEYS; they are shown while you type and never again. While Wardrive is running and
   hears the Wi-Fi saved in `/loot/network.csv`, its header offers `U` to jump here and upload.
 - **BLE Scan** — passive BLE scanner with a full-screen tracker alert (same heuristic and CSV as Wardrive's BLE logging, run on its own without Wi-Fi/mesh).
+- **BLE Audit** — active BLE client (NimBLE) for auditing your own BLE gear: scan, connect to a device
+  you pick, and walk its GATT — services and characteristics with their `R/W/N/I` (read/write/notify/
+  indicate) properties — while reporting the link's security (**encrypted / authenticated / bonded**),
+  so you can see whether your device uses weak pairing. Connect and discovery block for a few seconds.
+  Unlike BLE Scan it connects; point it at your own devices.
 - **Fox Hunt** — pick a Wi-Fi, BLE or mesh device from what's nearby (wheel to select, scrolls past 5;
   press to lock on), then track it on a radar screen: a sweep spins continuously as a "still searching"
   animation, and a blip's *distance* from center (not its angle) tracks signal strength, plus a dBm
@@ -199,9 +204,11 @@ it as unreliable). Flashing over USB replaces Launcher.
   channel planning (adjacent channels overlap even when empty by this metric).
 - **NFC Inspect** — reads an ISO14443-A tag's UID and guesses its type from the SAK byte (MIFARE
   Classic 1K/4K, Mini, Ultralight/NTAG, Type 4/DESFire-class); unrecognized SAKs show as "NFC-A
-  (unrecognized SAK)". Read-only - no writes, no sector reads, no key attempts. Built directly
-  against the low-level RFAL driver rather than LilyGoLib's higher-level NFC API, which needs a
-  newer library version than this project is pinned to.
+  (unrecognized SAK)". For a **Type 2 tag** (NTAG / MIFARE Ultralight, SAK `00`), **press the wheel to
+  dump** its pages with the standard READ command (no keys, no Crypto1) to `/loot/nfc/tag-NNNN.bin`.
+  **MIFARE Classic dumps aren't supported** — the pinned RFAL fork has no Crypto1/MIFARE-Classic auth,
+  so only keyless Type 2 reads work. It never writes to a tag. Built against the low-level RFAL driver
+  (`rfalT2TPollerRead`) rather than LilyGoLib's higher-level NFC API.
 - **Net Recon** — joins a network and sends traffic (two apps do, this and Pmkid Cap below; every
   other app only listens). Credentials come from `/loot/network.csv` on the SD card
   (`SSID,PASSWORD`, one line, no header) - nothing is typed on the device or stored in the
@@ -217,6 +224,86 @@ it as unreliable). Flashing over USB replaces Launcher.
   take the pcap to a PC and run `hcxpcapngtool` (from hcxtools) to convert it to hashcat's `.22000`
   format, then hashcat with a wordlist, the normal offline-audit workflow. **Only point this at an
   AP you own or are explicitly authorized to test.**
+### Blue team (defense + monitoring, receive only)
+
+These watch the air for attacks on your own networks. None of them transmit.
+
+- **Deauth Det** — promiscuous-mode detector for deauthentication (subtype 12) and disassociation
+  (subtype 10) frames, the frames a deauth attack floods out to knock clients off Wi-Fi. Tallies them
+  by sender (the frame's transmitter + the AP it names), hopping channels 1-13; scroll to a sender and
+  press the wheel to lock onto its channel, press again to resume hopping. Shows a live frames/min rate
+  and a **FLOOD** banner when it crosses 60/min. Detail gives sender, BSSID, channel, RSSI and 802.11
+  reason code.
+- **Probe Log** — captures probe-request frames (the frames devices send hunting for networks they
+  know) and tallies them by client MAC + requested SSID, exposing nearby devices and their
+  preferred-network lists. Directed probes show the named SSID; broadcast probes show `(bcast)`. New
+  client+SSID pairs are appended to `/loot/probes.csv`.
+- **New Dev Watch** — a change detector. **LEARN** builds a baseline of the access points around you;
+  press the wheel to lock it and switch to **WATCH**, which flags any BSSID that wasn't in the
+  baseline. Press again to fold the new ones in and keep learning; `R` resets. Wi-Fi scan based.
+- **Beacon Anom** — the defensive counterpart to Beacon Flood: watches for a beacon flood's signature,
+  an abnormal crowd of APs in one scan (over 40) or a burst of brand-new SSIDs (over 20 in one scan),
+  and raises a **FLOOD** flag. Wi-Fi scan based, a heuristic rather than a definitive judgement.
+- **BLE Tracker** — anti-stalking watch. Lists nearby BLE trackers (the same Find My / Tile / SmartTag
+  heuristics as BLE Scan) and flags any that stay with you over time — seen for 5+ minutes across 10+
+  sightings — as possibly following you. Walking around helps tell a follower from fixed background
+  devices. A rough aid, not proof.
+- **Pcap Sniff** — captures 802.11 management frames in promiscuous mode and writes them to
+  `/loot/cap-NNNN.pcap` on the SD card (classic libpcap format, link type 105, 256-byte snap length)
+  for Wireshark or hcxpcapngtool. Hops 1-13 or locks a channel (press). `DROPPED` counts frames lost
+  when the write queue filled. Needs an SD card.
+- **Station List** — passive map of which client device is associated to which AP, read from the
+  To-DS/From-DS bits and address fields of data frames (`src/sta_parse.h`, host-tested). Hops 1–13 or
+  locks a channel. Shows `client → AP` with a frame count; detail gives both full MACs, channel and age.
+- **Karma Detect** — flags a karma / Wi-Fi Pineapple style evil AP: one that answers probe requests for
+  many different SSIDs (a real AP answers to one). Tracks probe responses per BSSID and flags any
+  responding for 4+ distinct SSIDs (`src/karma_parse.h`, host-tested). Receive only.
+- **Audit Report** — scans Wi-Fi, classifies each AP (open / WEP / WPA / WPA2 / WPA3), and on a press
+  writes a findings report to `/loot/report-NNNN.txt`: every AP with its security plus a `WEAK` note on
+  open/WEP, and summary counts — a quick pentest deliverable. Receive only.
+- **PMF Check** — the deauth-hardening test. Reads each AP's beacon RSN capabilities (`src/rsn_parse.h`,
+  host-tested) and reports 802.11w / Protected Management Frames: **REQUIRED** = hardened against deauth,
+  **CAPABLE** = optional (clients without it can still be kicked), **OFF** = vulnerable. Pair it with AP
+  Stress: if PMF is Required, your clients shouldn't drop. Receive only.
+- (**Rogue AP**, above, is also grouped here — it's an evil-twin detector.)
+
+### Red team (authorized active tests — these TRANSMIT)
+
+Each of these transmits and is gated behind a CONFIRM step. **Only use them on a network and devices
+you own or are explicitly authorized to test.**
+
+- **AP Stress** — a deauth resilience test. Scan for and pick one AP, CONFIRM, and it sends broadcast
+  deauth frames at that BSSID on its channel to see how its clients cope with and recover from a deauth
+  attack. Press or `S` stops; Backspace steps back from run → confirm → picker.
+- **Beacon Flood** — broadcasts a crowd of fake open access points across channels 1-11 (random
+  SSIDs/BSSIDs, reshuffled as it runs) to stress scanners and client behaviour. CONFIRM to start, press
+  or `S` to stop.
+- **Evil Twin** — stands up an open SoftAP cloning an SSID you pick from a scan, with a captive portal,
+  to test whether your own devices auto-associate with a familiar-looking network and whether a portal
+  can reach them. The portal page is a plain authorized-test notice with **no sign-in and no data
+  collection** (`src/portal.h`) — this is an association / reachability test, not a credential-phishing
+  tool. Shows how many clients joined and how many loaded the portal. CONFIRM to start; press, `S` or
+  Backspace to stop and tear the AP down. Press **`L`** in the picker instead to rotate through a list
+  of your own SSIDs (`/loot/twin_ssids.txt`, one name per line) — a karma-style test of which of your
+  networks a device will auto-join; the header shows `LIST k/N` as it cycles.
+- **Deauth Cap** — the deauth + handshake-capture workflow (PMKID Cap, by contrast, is clientless).
+  Pick an AP, CONFIRM, and it captures that BSSID's beacons and EAPOL frames to
+  `/loot/handshakes/catch-NNNN.pcap` while sending periodic broadcast deauths so its clients reconnect
+  and push their WPA 4-way handshake back onto the air. `EAPOL` counts captured key frames; 4 or more
+  is likely a full handshake (shown in green). Nothing is cracked on-device — take the `.pcap` to a PC
+  with hcxpcapngtool + hashcat. Press or `S` stops; Backspace steps run → confirm → picker.
+- **PW Test** — an on-device weak-password quick-check. Pick an AP, CONFIRM, and it captures a
+  handshake (deauthing so a client reconnects) and then tries a wordlist against it *on the Pager* to
+  see if the passphrase is weak. The wordlist is `/loot/wordlist.txt` (one 8–63 character passphrase
+  per line) if present, otherwise a small built-in list of common passwords. The WPA key math
+  (PBKDF2-HMAC-SHA1 → PMK → PTK/KCK → EAPOL MIC) is in `src/wpa_crack.h`, host-tested against the
+  SHA1/HMAC/PBKDF2 published vectors. **This is not a real cracker** — the ESP32 does only a few
+  guesses per second, so it's for spotting an obviously weak/common passphrase, not brute-forcing;
+  the thorough test is still hcxpcapngtool + hashcat on a PC. Supports WPA2 key-descriptor version 2
+  (the usual CCMP case); WPA/TKIP (v1) and WPA3/802.11w (v3) handshakes aren't tested. Validate it
+  against a passphrase you know is in the list before trusting a "not found" result. Own networks only.
+- (**Pmkid Cap**, above, is also grouped here — it transmits to capture a handshake.)
+
 - **Settings** — its own menu category, 4 rows: **Brightness** (1-16, saved across reboots), **Screen
   Timeout** (OFF/15S/30S/60S/2M/5M, saved across reboots - dims the backlight on idle, and swallows
   the next input as a "wake" tap rather than also acting on it), **Wi-Fi**, and **MeshCore**. Wheel
@@ -236,9 +323,12 @@ it as unreliable). Flashing over USB replaces Launcher.
 
 ## Menu and adding functions
 
-The Pager boots to a main menu of 4 categories — **Wi-Fi** (Wardrive, Rogue AP, Wifi Chans, Net
-Recon, Pmkid Cap), **BLE & Mesh** (BLE Scan, Fox Hunt, MC Chat), **Radio & NFC** (Subghz View, NFC Inspect),
-**Settings** (brightness, screen timeout, Wi-Fi). A category with only one app in it (Settings, for
+The Pager boots to a main menu of categories — **Wi-Fi** (Wardrive, WD Core, WD Upload, Rogue AP,
+Wifi Chans, Net Recon, Pmkid Cap), **BLE & Mesh** (BLE Scan, BLE Audit, Fox Hunt, MC Chat), **Radio & NFC**
+(Subghz View, NFC Inspect), **Blue Team** (Deauth Det, Probe Log, New Dev Watch, Beacon Anom, BLE
+Tracker, Pcap Sniff, Station List, Karma Detect, Audit Report, PMF Check, Rogue AP), **Red Team** (AP Stress, Deauth Cap, PW Test, Beacon Flood, Evil Twin,
+Pmkid Cap — all transmit, each behind a confirm), **Settings**, and **Help**. Some apps appear in more
+than one category (Rogue AP and Pmkid Cap). A category with only one app in it (Settings, for
 now) opens straight to that app instead of showing a pointless one-item list first. Unused rows in
 a list are just blank now — no "EMPTY SLOT" placeholder.
 Turn the wheel to select, press the wheel (or Enter, or the number key) to open a category, then

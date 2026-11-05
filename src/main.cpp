@@ -63,6 +63,15 @@
 #include "app_wdupload.h"
 #include "app_settings.h"
 #include "app_help.h"
+#include "app_wifiaudit.h"
+#include "app_wifiwar.h"
+#include "app_bleaudit.h"
+#include "app_pmf.h"
+#include "app_audit.h"
+#include "deauthdet.h"   // deauthBegin()
+#include "probelog.h"    // probeBegin()
+#include "pcapsniff.h"   // pcapBegin()
+#include "rawcap.h"      // rawcapBegin()
 
 static uint32_t lastInputMs = 0;
 static bool     screenDimmed = false;
@@ -123,7 +132,8 @@ void pcapWriteFrame(File &f, const uint8_t *raw, uint32_t len)
 
 bool isWifiScanningActive()
 {
-    return wardriveIsScanning() || foxIsScanning() || rogueIsScanning() || chanIsScanning() || pmkIsScanning() || setWifiIsScanning();
+    return wardriveIsScanning() || foxIsScanning() || rogueIsScanning() || chanIsScanning() || pmkIsScanning() || setWifiIsScanning()
+        || ndwIsScanning() || baIsScanning() || asIsScanning() || etIsScanning() || dcIsScanning() || ptIsScanning() || auIsScanning();
 }
 
 // ---------- App registry: add a row here for each new function, and to a category below ----------
@@ -132,7 +142,10 @@ bool isWifiScanningActive()
 // hardcoding positions twice.
 enum AppIdx {
     APP_WARDRIVE, APP_BLE_SCAN, APP_FOX_HUNT, APP_ROGUE_AP, APP_SUBGHZ_VIEW,
-    APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS, APP_HELP
+    APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS, APP_HELP,
+    APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_AP_STRESS, APP_BEACON_FLOOD,
+    APP_EVIL_TWIN, APP_PCAP_SNIFF, APP_BEACON_ANOM, APP_BLE_TRACK, APP_DEAUTH_CAP, APP_PW_TEST,
+    APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_BLE_AUDIT
 };
 
 static const App APPS[] = {
@@ -150,13 +163,31 @@ static const App APPS[] = {
     appWdUpload,
     appSettings,
     appHelp,
+    appDeauthDet,
+    appProbeLog,
+    appNewDev,
+    appApStress,
+    appBeaconFlood,
+    appEvilTwin,
+    appPcapSniff,
+    appBeaconAnom,
+    appBleTracker,
+    appDeauthCap,
+    appPwTest,
+    appStationList,
+    appKarmaDet,
+    appAudit,
+    appPmf,
+    appBleAudit,
 };
 static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 
 // Main menu categories. To add a function to a category, add its AppIdx to the matching array.
 static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_ROGUE_AP, APP_WIFI_CHANS, APP_NET_RECON, APP_PMKID_CAP};
-static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_FOX_HUNT, APP_MC_CHAT};
+static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_BLE_AUDIT, APP_FOX_HUNT, APP_MC_CHAT};
 static const int CAT_RADIO_NFC[] = {APP_SUBGHZ_VIEW, APP_NFC_INSPECT};
+static const int CAT_BLUE[]      = {APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_BEACON_ANOM, APP_BLE_TRACK, APP_PCAP_SNIFF, APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_ROGUE_AP};
+static const int CAT_RED[]       = {APP_AP_STRESS, APP_DEAUTH_CAP, APP_PW_TEST, APP_BEACON_FLOOD, APP_EVIL_TWIN, APP_PMKID_CAP};
 static const int CAT_SETTINGS[]  = {APP_SETTINGS};
 static const int CAT_HELP[]      = {APP_HELP};
 
@@ -170,6 +201,12 @@ static const MenuCategory CATEGORIES[] = {
     {"RADIO & NFC", "SUB-GHZ + NFC",
      "Sub-GHz energy detection and NFC tag inspection.",
      CAT_RADIO_NFC, sizeof(CAT_RADIO_NFC) / sizeof(CAT_RADIO_NFC[0])},
+    {"BLUE TEAM", "DEFENSE + MONITORING",
+     "Watch for attacks on your own networks: deauth-flood detection, probe-request logging, new-device alerting and rogue / evil-twin AP detection. Receive only.",
+     CAT_BLUE, sizeof(CAT_BLUE) / sizeof(CAT_BLUE[0])},
+    {"RED TEAM", "AUTHORIZED ATTACKS",
+     "Active tests that TRANSMIT: deauth resilience, beacon flooding and PMKID / handshake capture. Only for a network you own or are authorized to test; each gates behind a confirm.",
+     CAT_RED, sizeof(CAT_RED) / sizeof(CAT_RED[0])},
     {"SETTINGS", "DEVICE SETTINGS",
      "Brightness, screen timeout, Wi-Fi, MeshCore, upload keys and themes.",
      CAT_SETTINGS, sizeof(CAT_SETTINGS) / sizeof(CAT_SETTINGS[0])},
@@ -328,6 +365,22 @@ void setup()
     pmkBuildUi();
     settingsBuildUi();
     mcBuildUi();
+    deauthBuildUi();
+    probeBuildUi();
+    ndwBuildUi();
+    asBuildUi();
+    bfBuildUi();
+    etBuildUi();
+    psBuildUi();
+    baBuildUi();
+    btBuildUi();
+    dcBuildUi();
+    ptBuildUi();
+    slBuildUi();
+    kdBuildUi();
+    auBuildUi();
+    pfBuildUi();
+    bauBuildUi();
     menuBuild(APPS, APP_COUNT, CATEGORIES, CATEGORY_COUNT);
 
     WiFi.mode(WIFI_STA);
@@ -338,6 +391,10 @@ void setup()
     bleBegin();
     bleSetPaused(true);    // the BLE radio only listens while the BLE Scan app is running
     pmkBegin();
+    deauthBegin();
+    probeBegin();
+    pcapBegin();
+    rawcapBegin();
     mcnBegin();            // loads/creates the MeshCore node identity; doesn't touch the radio yet
     if (sdOk) settingsBackupNow();   // refresh the card's copy, including a MeshCore identity made just now
 
@@ -393,6 +450,13 @@ void loop()
     if (chanIsScanning()) chanPollScan();    // same, for the Channel Analyzer's own scan
     if (pmkIsScanning()) pmkPollScan();      // same, for the PMKID capture app's target picker
     if (setWifiIsScanning()) setWifiHandleScanResult(); // same, for Settings' Wi-Fi AP picker
+    if (ndwIsScanning()) ndwPollScan();      // New Device Watch baseline/watch scan
+    if (asIsScanning()) asPollScan();        // AP Stress target picker
+    if (etIsScanning()) etPollScan();        // Evil Twin SSID picker
+    if (baIsScanning()) baPollScan();        // Beacon Anomaly detector scan
+    if (dcIsScanning()) dcPollScan();        // Deauth Capture target picker
+    if (ptIsScanning()) ptPollScan();        // PW Test target picker
+    if (auIsScanning()) auPollScan();        // Audit Report scan
 
     batteryTick();
 
