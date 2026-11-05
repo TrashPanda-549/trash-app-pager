@@ -40,7 +40,7 @@ Captured straight from the device's screen (480x222, shown at 2x).
 ## Install: build from source and flash over USB
 
     python -m pip install platformio
-    git clone https://github.com/riverrat81/trash-app-pager.git
+    git clone https://github.com/TrashPanda-549/trash-app-pager.git
     cd trash-app-pager
     python -m platformio run -t upload --upload-port COM18
 
