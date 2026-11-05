@@ -3,6 +3,7 @@
 // screens and the App table entries. Receive only - nothing here transmits.
 #include "app_wifiaudit.h"
 #include "app_common.h"
+#include "bg_worker.h"
 #include "deauthdet.h"
 #include "probelog.h"
 #include "rawcap.h"
@@ -274,14 +275,14 @@ static lv_obj_t *probeDetail;
 static void probeSdLog(const ProbeClient &c)
 {
     if (!sdOk) return;
-    SD.mkdir("/loot");
-    File f = SD.open("/loot/probes.csv", FILE_APPEND);
-    if (!f) return;
-    f.printf("%02X:%02X:%02X:%02X:%02X:%02X,%s,%lu\n",
+    static bool dirReady = false;
+    if (!dirReady) { SD.mkdir("/loot"); dirReady = true; }   // worker appends; the dir must already exist
+    char line[96];
+    snprintf(line, sizeof(line), "%02X:%02X:%02X:%02X:%02X:%02X,%s,%lu",
              c.mac[0], c.mac[1], c.mac[2], c.mac[3], c.mac[4], c.mac[5],
              c.ssid[0] ? c.ssid : "(broadcast)", (unsigned long)millis());
-    f.close();
-    probeLogged++;
+    // Hand the line to the Core-0 batch logger instead of open/write/close on the UI core every frame.
+    if (bgLogQueueLine("/loot/probes.csv", line)) probeLogged++;
 }
 
 static void probeUpsert(const ProbeEvent &ev)
