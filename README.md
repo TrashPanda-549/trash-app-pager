@@ -441,6 +441,10 @@ blank for a C5 Wardriver node.
 
 ## Credits
 
+- The modular app architecture — one source module per app, plus the dual-core background worker
+  (continuous GPS draining and batched SD logging pinned to Core 0), the PSRAM allocator for large
+  lists, the SX1262 radio arbiter, encrypted settings backups and WPA3-SAE support — was contributed by
+  **[skonSolo (olosnoks)](https://github.com/olosnoks)** in [PR #1](https://github.com/TrashPanda-549/trash-app-pager/pull/1).
 - WD Core follows the node protocol of [justcallmekoko's ESP32DualBandWardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver) (MIT).
 - Biscuit-node support (role and channel-config messages, Core heartbeat) was worked out from the public
   [Piglet](https://github.com/Hamspiced/piglet) and [WarHog](https://github.com/olosnoks/warhog) source and docs.
