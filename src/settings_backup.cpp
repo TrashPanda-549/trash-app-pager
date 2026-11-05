@@ -2,11 +2,19 @@
 #include <SD.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+#include <esp_mac.h>
+#include <esp_random.h>
+#include <Crypto.h>
+#include <AES.h>
+#include <GCM.h>
+#include <SHA256.h>
 #include <vector>
 #include "hexutil.h"
 
 static const char *PATH = "/loot/settings.bak";
 static const char *TMP  = "/loot/settings.tmp";
+
+static const uint8_t ENC_MAGIC[8] = {'T', 'R', 'S', 'H', 'E', 'N', 'C', 0x01};
 
 // Only the app's own namespaces: never the Wi-Fi driver's calibration data.
 static bool wanted(const char *ns)
@@ -68,22 +76,92 @@ static bool dumpEntry(const Entry &e, String &line)
     return ok;
 }
 
+static void deriveKey(uint8_t key[32])
+{
+    uint8_t mac[6] = {0};
+    esp_efuse_mac_get_default(mac);
+    SHA256 sha;
+    sha.reset();
+    sha.update(mac, 6);
+    static const char SALT[] = "trash-app-settings-backup-v1";
+    sha.update((const uint8_t *)SALT, sizeof(SALT) - 1);
+    sha.finalize(key, 32);
+}
+
+static bool restoreLine(const String &line)
+{
+    int a = line.indexOf('|'), b = line.indexOf('|', a + 1), c = line.indexOf('|', b + 1);
+    if (a < 1 || b < 0 || c < 0) return false;
+    String ns = line.substring(0, a), key = line.substring(a + 1, b), type = line.substring(b + 1, c), val = line.substring(c + 1);
+    if (!wanted(ns.c_str()) || key.length() > 15) return false;
+    nvs_handle_t h;
+    if (nvs_open(ns.c_str(), NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = ESP_FAIL;
+    if      (type == "u8")  e = nvs_set_u8(h, key.c_str(), (uint8_t)val.toInt());
+    else if (type == "i8")  e = nvs_set_i8(h, key.c_str(), (int8_t)val.toInt());
+    else if (type == "u16") e = nvs_set_u16(h, key.c_str(), (uint16_t)val.toInt());
+    else if (type == "i16") e = nvs_set_i16(h, key.c_str(), (int16_t)val.toInt());
+    else if (type == "u32") e = nvs_set_u32(h, key.c_str(), (uint32_t)strtoul(val.c_str(), nullptr, 10));
+    else if (type == "i32") e = nvs_set_i32(h, key.c_str(), (int32_t)strtol(val.c_str(), nullptr, 10));
+    else if (type == "str" || type == "blob") {
+        std::vector<uint8_t> raw;
+        if (hexDecode(val.c_str(), raw)) {
+            if (type == "str") { raw.push_back(0); e = nvs_set_str(h, key.c_str(), (const char *)raw.data()); }
+            else e = nvs_set_blob(h, key.c_str(), raw.data(), raw.size());
+        }
+    }
+    bool ok = (e == ESP_OK && nvs_commit(h) == ESP_OK);
+    nvs_close(h);
+    return ok;
+}
+
 bool settingsBackupNow()
 {
     std::vector<Entry> list = listEntries();
     if (list.empty()) return false;            // nothing to save: leave any existing backup alone
     SD.mkdir("/loot");
     SD.remove(TMP);
-    File f = SD.open(TMP, FILE_WRITE);
-    if (!f) return false;
-    f.println("# trash-app settings backup. Holds API keys and the MeshCore private key: keep the card private.");
-    int written = 0;
+
+    String plaintext;
+    plaintext.reserve(1024);
+    plaintext += "# trash-app settings backup (encrypted)\n";
+    int count = 0;
     for (const Entry &e : list) {
         String line;
-        if (dumpEntry(e, line)) { f.println(line); written++; }
+        if (dumpEntry(e, line)) {
+            plaintext += line;
+            plaintext += "\n";
+            count++;
+        }
     }
+    if (!count) return false;
+
+    uint8_t key[32];
+    deriveKey(key);
+
+    uint8_t iv[12];
+    esp_fill_random(iv, sizeof(iv));
+
+    size_t plainLen = plaintext.length();
+    std::vector<uint8_t> ciphertext(plainLen);
+    uint8_t tag[16];
+
+    GCM<AES256> gcm;
+    gcm.setKey(key, sizeof(key));
+    gcm.setIV(iv, sizeof(iv));
+    gcm.encrypt(ciphertext.data(), (const uint8_t *)plaintext.c_str(), plainLen);
+    gcm.computeTag(tag, sizeof(tag));
+
+    File f = SD.open(TMP, FILE_WRITE);
+    if (!f) return false;
+    f.write(ENC_MAGIC, sizeof(ENC_MAGIC));
+    f.write(iv, sizeof(iv));
+    f.write(tag, sizeof(tag));
+    uint32_t sz = (uint32_t)plainLen;
+    f.write((const uint8_t *)&sz, sizeof(sz));
+    f.write(ciphertext.data(), plainLen);
     f.close();
-    if (!written) { SD.remove(TMP); return false; }
+
     SD.remove(PATH);
     return SD.rename(TMP, PATH);
 }
@@ -93,34 +171,86 @@ bool settingsRestoreIfEmpty()
     if (!listEntries().empty()) return false;  // settings exist: don't overwrite them
     File f = SD.open(PATH, FILE_READ);
     if (!f) return false;
-    int restored = 0;
-    while (f.available()) {
-        String line = f.readStringUntil('\n');
-        line.trim();
-        if (!line.length() || line[0] == '#') continue;
-        int a = line.indexOf('|'), b = line.indexOf('|', a + 1), c = line.indexOf('|', b + 1);
-        if (a < 1 || b < 0 || c < 0) continue;
-        String ns = line.substring(0, a), key = line.substring(a + 1, b), type = line.substring(b + 1, c), val = line.substring(c + 1);
-        if (!wanted(ns.c_str()) || key.length() > 15) continue;
-        nvs_handle_t h;
-        if (nvs_open(ns.c_str(), NVS_READWRITE, &h) != ESP_OK) continue;
-        esp_err_t e = ESP_FAIL;
-        if      (type == "u8")  e = nvs_set_u8(h, key.c_str(), (uint8_t)val.toInt());
-        else if (type == "i8")  e = nvs_set_i8(h, key.c_str(), (int8_t)val.toInt());
-        else if (type == "u16") e = nvs_set_u16(h, key.c_str(), (uint16_t)val.toInt());
-        else if (type == "i16") e = nvs_set_i16(h, key.c_str(), (int16_t)val.toInt());
-        else if (type == "u32") e = nvs_set_u32(h, key.c_str(), (uint32_t)strtoul(val.c_str(), nullptr, 10));
-        else if (type == "i32") e = nvs_set_i32(h, key.c_str(), (int32_t)strtol(val.c_str(), nullptr, 10));
-        else if (type == "str" || type == "blob") {
-            std::vector<uint8_t> raw;
-            if (hexDecode(val.c_str(), raw)) {
-                if (type == "str") { raw.push_back(0); e = nvs_set_str(h, key.c_str(), (const char *)raw.data()); }
-                else e = nvs_set_blob(h, key.c_str(), raw.data(), raw.size());
-            }
-        }
-        if (e == ESP_OK && nvs_commit(h) == ESP_OK) restored++;
-        nvs_close(h);
+
+    size_t fileSz = f.size();
+    if (fileSz < sizeof(ENC_MAGIC)) {
+        f.close();
+        return false;
     }
-    f.close();
+
+    uint8_t magic[8];
+    if (f.read(magic, sizeof(magic)) != sizeof(magic)) {
+        f.close();
+        return false;
+    }
+
+    int restored = 0;
+    if (memcmp(magic, ENC_MAGIC, sizeof(ENC_MAGIC)) == 0) {
+        // Modern encrypted backup
+        uint8_t iv[12];
+        uint8_t tag[16];
+        uint32_t plainLen = 0;
+        if (f.read(iv, sizeof(iv)) != sizeof(iv) ||
+            f.read(tag, sizeof(tag)) != sizeof(tag) ||
+            f.read((uint8_t *)&plainLen, sizeof(plainLen)) != sizeof(plainLen)) {
+            f.close();
+            return false;
+        }
+
+        if (plainLen == 0 || plainLen > 65536) {
+            f.close();
+            return false;
+        }
+
+        std::vector<uint8_t> cipher(plainLen);
+        if (f.read(cipher.data(), plainLen) != plainLen) {
+            f.close();
+            return false;
+        }
+        f.close();
+
+        uint8_t key[32];
+        deriveKey(key);
+
+        std::vector<uint8_t> plain(plainLen + 1, 0);
+        GCM<AES256> gcm;
+        gcm.setKey(key, sizeof(key));
+        gcm.setIV(iv, sizeof(iv));
+        gcm.decrypt(plain.data(), cipher.data(), plainLen);
+        if (!gcm.checkTag(tag, sizeof(tag))) {
+            // Tampered, corrupted, or key from different physical board
+            return false;
+        }
+
+        const char *p = (const char *)plain.data();
+        const char *end = p + plainLen;
+        while (p < end) {
+            const char *next = (const char *)memchr(p, '\n', end - p);
+            size_t lineLen = next ? (next - p) : (end - p);
+            String line;
+            line.concat(p, lineLen);
+            line.trim();
+            if (line.length() && line[0] != '#') {
+                if (restoreLine(line)) restored++;
+            }
+            if (!next) break;
+            p = next + 1;
+        }
+    } else {
+        // Legacy plaintext backup
+        f.seek(0);
+        while (f.available()) {
+            String line = f.readStringUntil('\n');
+            line.trim();
+            if (!line.length() || line[0] == '#') continue;
+            if (restoreLine(line)) restored++;
+        }
+        f.close();
+        if (restored > 0) {
+            // Automatically upgrade legacy backup to encrypted on SD
+            settingsBackupNow();
+        }
+    }
+
     return restored > 0;
 }

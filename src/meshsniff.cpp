@@ -77,8 +77,13 @@ void meshSetPaused(bool p)
 {
     paused = p;
     if (!radioOk || mode == MESH_OFF) return;
-    if (p) radio.standby();
-    else applyProfile(cur);
+    if (p) {
+        radio.clearPacketReceivedAction();
+        radio.standby();
+    } else {
+        radio.setPacketReceivedAction(onRx);
+        applyProfile(cur);
+    }
 }
 
 void meshSetMode(MeshMode m)
