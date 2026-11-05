@@ -52,6 +52,22 @@ static inline bool wdParseLine(const char *text, size_t n, WdRecord &out)
     return true;
 }
 
+/*
+ *                          ▄▄▄      ▄▄▄▀▀█▄                   
+ *            ▄▄▄▄    ▄▀▀▄ █▀ ██▄▄█▀▀     █▀                   
+ *      ▄▄█▀▀▀    ▀▀▄▄█  ██   ▀▀  ▄▄▄  ▄██▄█▀▀▄                
+ *   ▄█▀  ▄▄▄█▀▀▀█▄  ██       ▄▄█▀██  ▄██▀    █                
+ *  █▀ ▄▄██▄█▀▀▀▀▀          ▀█▄  ▄█  ██▀ ▄██  ▀▀█▄             
+ * █   ▀▀   ▄▄▄▄▄▀▀▀▀▀▀▀▀▀▄▄▄  ▀▄█  ██  ▄█▀     █   ▄▄▀▀▀▀▀▀█▄ 
+ *  ▀█▄▄██▀▀▀█               █  ▀  ▄█  ██▀ ▄█  █   █▀▄▄█▀▀█▄ ▀█
+ *     ▄▀  ▄█▀              ▄█     █  █▀  ▄▀█  █  █ █▀    ▄▀  █
+ *     █  ██            ▄▄▀▀  ▄▄  ██    ▄█  ▀▄ █  ▀▄ ▀█  ▄▀  █ 
+ *     ▀█  ▀█▄▄▄▄▄▄▄▄▀▀▀   ▄▄▀▀█  ██    ▀▀▄▄ █▄▀█   ▀▀▀▄█  ▄█▀ 
+ *       ▀▄▄         ▄▄▄▀▀▀    █  █▀  ██▄  ▀▀▄█ █  ▄▄█▀  ▄█▀   
+ *          ▀▀▀▀▀▀▀▀▀          █  ▀  ▀█ █▄██▄▄▄▄█▀▀▀ ▄▄█▀      
+ *                       ▄▄▄▄▄▄██▄▄▄  █▄▄█▀▀▀▀   ▄▄█▀▀         
+ *                      █▄▄█▀▀▀▀▀███▄▄▄▄▄▄▄██▀▀▀▀
+ */
 // The k-th of n nodes (0-based) gets channel indices [start, end] of a numCh-long list, split evenly.
 // With more nodes than channels some get a single shared channel; end is never below start.
 static inline void wdSplitChannels(int k, int n, int numCh, uint8_t &start, uint8_t &end)

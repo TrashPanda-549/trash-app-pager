@@ -446,8 +446,8 @@ blank for a C5 Wardriver node.
   lists, the SX1262 radio arbiter, encrypted settings backups and WPA3-SAE support — was contributed by
   **[skonSolo (olosnoks)](https://github.com/olosnoks)** in [PR #1](https://github.com/TrashPanda-549/trash-app-pager/pull/1).
 - WD Core follows the node protocol of [justcallmekoko's ESP32DualBandWardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver) (MIT).
-- Biscuit-node support (role and channel-config messages, Core heartbeat) was worked out from the public
-  [Piglet](https://github.com/Hamspiced/piglet) and [WarHog](https://github.com/olosnoks/warhog) source and docs.
-  Both are CC BY-NC-SA 4.0, so no code was copied from them; only the protocol behaviour and the
-  per-channel scan timings used by the `TABLE` scan mode were taken as ideas.
+- Biscuit / WarHog node support, Core heartbeat, role and channel configuration, and the
+  per-channel dwell timings powering the TABLE scan mode contributed by
+  [skonSolo / olosnoks](https://github.com/olosnoks) ([WarHog](https://github.com/olosnoks/warhog)) and
+  [Hamspiced](https://github.com/Hamspiced/piglet) ([Piglet](https://github.com/Hamspiced/piglet)).
 - MeshCore library (MIT) under `lib/MeshCoreLib`; map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
