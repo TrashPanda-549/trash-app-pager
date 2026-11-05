@@ -313,6 +313,11 @@ other themes. HELP (its own entry on the main menu) has one page per app listing
 fix and satellite count, SD status and battery percentage (red at 15% or less, `+` while charging);
 Wardrive and Core show LOW BATTERY in the header too.
 
+Settings, POWER (the last row) opens SHUT DOWN, SLEEP and RESTART. Each needs a second press within five
+seconds to confirm. SHUT DOWN opens the battery path (the power button, or plugging in USB-C, starts the
+Pager again); with USB-C already plugged in the Pager can't switch itself off and says so. SLEEP turns the
+screen and radios off and the BOOT button wakes it. Settings and the SD card backup are saved first.
+
 ## Tests
 
 The pure logic (record parser, WiGLE label map, hex coding, channel split, theme colour remap) has host

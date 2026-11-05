@@ -256,6 +256,12 @@ static int           setMeshSel = 0;
 
 // UPLOAD KEYS row: type the WiGLE name/token and the WDGWars key straight into the Pager (same shared
 // text field, hidden as you type). Values are never shown back; the list only says SET or NOT SET.
+// POWER opens a short list (shut down / sleep / restart). Each needs a second press within five seconds, so a
+// stray press can't switch the Pager off.
+static bool     setPowerList = false;
+static int      setPowerSel = 0, setPowerArm = -1;
+static uint32_t setPowerArmUntil = 0;
+static const char *POWER_NAME[3] = {"SHUT DOWN", "SLEEP", "RESTART"};
 static bool setThemeList = false;   // THEME opens a list of palettes; press applies one (the Pager then restarts)
 static int  setThemeSel = 0;
 enum SetKeyPhase { SUK_IDLE, SUK_LIST, SUK_EDIT };
@@ -2872,7 +2878,7 @@ static void rogueLoop(char /*c*/, int wheel, bool /*press*/)
 
 static lv_obj_t *setScr, *setHead, *setHint;
 static const int SET_ROWS = 5;     // rows on screen
-static const int SET_TOTAL = 7;    // rows in the list; the window scrolls when you go past the fifth
+static const int SET_TOTAL = 8;    // rows in the list; the window scrolls when you go past the fifth
 static int       setTop = 0;       // first row shown
 static uint32_t  restartAtMs = 0;  // set when a theme change needs a reboot to apply
 static lv_obj_t *setRowBox[SET_ROWS], *setRowBar[SET_ROWS], *setRowText[SET_ROWS];
@@ -3084,6 +3090,27 @@ static void settingsUpdateUi()
         return;
     }
 
+    if (setPowerList) {
+        lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
+        setHeadText("#" HEX_CYAN " POWER#");
+        bool armed = setPowerArm >= 0 && millis() < setPowerArmUntil;
+        for (int r = 0; r < SET_ROWS; r++) {
+            bool used = r < 3;
+            bool sel = used && r == setPowerSel;
+            if (used) lv_label_set_text_fmt(setRowText[r], "#%06X %s%s#", sel ? C_TEXT : C_DIM, POWER_NAME[r], (armed && setPowerArm == r) ? "   PRESS AGAIN" : "");
+            else lv_label_set_text(setRowText[r], "");
+            lv_obj_set_style_bg_opa(setRowBox[r], sel ? LV_OPA_40 : LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(setRowBar[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        }
+        lv_label_set_text(setDetail, setPowerSel == 0
+            ? "#" HEX_DIM " SHUT DOWN#\n\nSwitches the Pager off completely. Press the power button, or plug in USB-C, to start it again. If USB-C is already plugged in, the Pager cannot switch itself off and will say so."
+            : setPowerSel == 1
+            ? "#" HEX_DIM " SLEEP#\n\nTurns the screen and radios off and sleeps. Press the BOOT button to wake it. Uses very little battery."
+            : "#" HEX_DIM " RESTART#\n\nReboots the Pager into the app.");
+        lv_label_set_text(setHint, "WHEEL SELECT   PRESS TWICE   BACK CANCELS");
+        return;
+    }
+
     if (setThemeList) {
         lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
         setHeadText("#" HEX_CYAN " THEME#");
@@ -3179,7 +3206,7 @@ static void settingsUpdateUi()
     lv_obj_add_flag(setWifiTa, LV_OBJ_FLAG_HIDDEN);
     setHeadText("#" HEX_CYAN " SETTINGS#");
 
-    char row0[32], row1[32], row2[40], row3[32], row4[40], row5[40], row6[40];
+    char row0[32], row1[32], row2[40], row3[32], row4[40], row5[40], row6[40], row7[40];
     snprintf(row0, sizeof(row0), "BRIGHTNESS  %u/%u", settingsBrightness, (unsigned)DEVICE_MAX_BRIGHTNESS_LEVEL);
     snprintf(row1, sizeof(row1), "SCREEN TIMEOUT  %s", SETTINGS_TIMEOUT_LABEL[settingsTimeoutIdx]);
     if (WiFi.status() == WL_CONNECTED) snprintf(row2, sizeof(row2), "WI-FI  %s", WiFi.SSID().c_str());
@@ -3189,7 +3216,8 @@ static void settingsUpdateUi()
     snprintf(row4, sizeof(row4), "UPLOAD KEYS  %d/3 SET", (int)wdupKeySet(0) + (int)wdupKeySet(1) + (int)wdupKeySet(2));
     snprintf(row5, sizeof(row5), "THEME  %s", themeName(themeIndex()));
     snprintf(row6, sizeof(row6), "MESH MENU NOTE  %s", mcNoteOn ? "ON" : "OFF");
-    const char *labels[SET_TOTAL] = {row0, row1, row2, row3, row4, row5, row6};
+    snprintf(row7, sizeof(row7), "POWER  OFF / SLEEP");
+    const char *labels[SET_TOTAL] = {row0, row1, row2, row3, row4, row5, row6, row7};
 
     for (int r = 0; r < SET_ROWS; r++) {
         int idx = setTop + r;
@@ -3213,6 +3241,8 @@ static void settingsUpdateUi()
         }
     } else if (setRow == 3) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO EDIT#\n\nNode name and the channel\nthis device joins on MeshCore\nChat (see the MC Chat app).");
+    } else if (setRow == 7) {
+        lv_label_set_text(setDetail, "#" HEX_DIM " PRESS FOR POWER OPTIONS#\n\nSHUT DOWN switches the Pager off (it needs the power button, or USB-C, to start again). SLEEP wakes with the BOOT button. RESTART reboots it.");
     } else if (setRow == 6) {
         lv_label_set_text(setDetail, "#" HEX_DIM " PRESS TO TURN IT ON OR OFF#\n\nThe line on the main menu about MeshCore: unread DMs, and the warning that MeshCore is off so DMs sent meanwhile are missed. Off hides both.");
     } else if (setRow == 5) {
@@ -3288,6 +3318,7 @@ static void settingsEnter()
     setMeshPhase = SMC_IDLE;
     setKeyPhase = SUK_IDLE;
     setThemeList = false;
+    setPowerList = false;
     lv_screen_load(setScr);
     settingsUpdateUi();
 }
@@ -3313,6 +3344,12 @@ static bool settingsBack()
     }
     if (setWifiPhase == SWF_LIST) {
         setWifiPhase = SWF_IDLE;
+        settingsUpdateUi();
+        return true;
+    }
+    if (setPowerList) {
+        setPowerList = false;
+        setPowerArm = -1;
         settingsUpdateUi();
         return true;
     }
@@ -3351,6 +3388,29 @@ static bool settingsBack()
         return true;
     }
     return false;
+}
+
+// Does what POWER_NAME[which] says. Settings and the SD card backup are saved first.
+static void powerAction(int which)
+{
+    if (sdOk) settingsBackupNow();
+    if (which == 2) {
+        toast("#" HEX_GREEN " RESTARTING#");
+        settingsUpdateUi();
+        lv_timer_handler();
+        delay(300);
+        ESP.restart();
+    }
+    instance.decrementBrightness(0, 5, false);   // fade the screen out, as the factory firmware does
+    if (which == 1) {
+        instance.sleep();                        // BOOT button wakes it; normally this never returns
+        instance.setBrightness(settingsBrightness);
+        return;
+    }
+    instance.ppm.shutdown();                     // opens the battery path; ignored while USB-C is plugged in
+    delay(1000);
+    instance.setBrightness(settingsBrightness);  // still running: USB-C power is keeping it alive
+    toast("#" HEX_YEL " USB-C IS PLUGGED IN - UNPLUG TO SWITCH OFF#");
 }
 
 static void settingsLoop(char c, int wheel, bool press)
@@ -3398,6 +3458,18 @@ static void settingsLoop(char c, int wheel, bool press)
         }
     } else if (setWifiPhase == SWF_SCANNING) {
         // waiting on setWifiHandleScanResult(), called from the main loop's scan-drain dispatcher
+    } else if (setPowerList) {
+        if (wheel) { setPowerSel = ((setPowerSel + wheel) % 3 + 3) % 3; setPowerArm = -1; }
+        if (activate) {
+            if (setPowerArm == setPowerSel && millis() < setPowerArmUntil) {
+                setPowerArm = -1;
+                powerAction(setPowerSel);
+            } else {
+                setPowerArm = setPowerSel;
+                setPowerArmUntil = millis() + 5000;
+                toast("#" HEX_YEL " PRESS AGAIN TO CONFIRM#");
+            }
+        }
     } else if (setThemeList) {
         if (wheel) setThemeSel = ((setThemeSel + wheel) % themeCount() + themeCount()) % themeCount();
         if (activate) {
@@ -3501,6 +3573,10 @@ static void settingsLoop(char c, int wheel, bool press)
             } else if (setRow == 5) {
                 setThemeSel = themeIndex();
                 setThemeList = true;
+            } else if (setRow == 7) {
+                setPowerSel = 0;
+                setPowerArm = -1;
+                setPowerList = true;
             } else if (setRow == 6) {
                 mcNoteOn = !mcNoteOn;
                 mcNoteSave();
@@ -4484,7 +4560,7 @@ static const HelpPage HELP_PAGES[] = {
     {"MC CHAT",
      "Tabs: CHAT NODES DMS ME\nWheel: change tab\nPress: go in\nNODES: press = DM\nNODES: F fav, T filter\nME: press = advert\nBackspace: back a step\nThis app transmits."},
     {"SETTINGS",
-     "Wheel selects; press\nedits.\nWI-FI: pick a network;\nknown ones auto-join\nfrom the menu.\nTHEME: pick from a list;\nthe Pager restarts."},
+     "Wheel selects; press\nedits.\nWI-FI: pick a network;\nknown ones auto-join\nfrom the menu.\nTHEME: pick from a list;\nthe Pager restarts.\nPOWER: off / sleep"},
 };
 static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
 
