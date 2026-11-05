@@ -145,7 +145,8 @@ enum AppIdx {
     APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS, APP_HELP,
     APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_AP_STRESS, APP_BEACON_FLOOD,
     APP_EVIL_TWIN, APP_PCAP_SNIFF, APP_BEACON_ANOM, APP_BLE_TRACK, APP_DEAUTH_CAP, APP_PW_TEST,
-    APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_BLE_AUDIT
+    APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_BLE_AUDIT,
+    APP_IDX_COUNT   // keep last: the number of AppIdx values
 };
 
 static const App APPS[] = {
@@ -181,9 +182,12 @@ static const App APPS[] = {
     appBleAudit,
 };
 static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
+// Guard against the enum and the table drifting apart: every AppIdx needs its APPS[] entry, in order.
+static_assert(APP_COUNT == APP_IDX_COUNT,
+              "APPS[] and the AppIdx enum are out of sync - add or remove the app in BOTH");
 
 // Main menu categories. To add a function to a category, add its AppIdx to the matching array.
-static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_ROGUE_AP, APP_WIFI_CHANS, APP_NET_RECON, APP_PMKID_CAP};
+static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_WIFI_CHANS, APP_NET_RECON};
 static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_BLE_AUDIT, APP_FOX_HUNT, APP_MC_CHAT};
 static const int CAT_RADIO_NFC[] = {APP_SUBGHZ_VIEW, APP_NFC_INSPECT};
 static const int CAT_BLUE[]      = {APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_BEACON_ANOM, APP_BLE_TRACK, APP_PCAP_SNIFF, APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_ROGUE_AP};
@@ -193,7 +197,7 @@ static const int CAT_HELP[]      = {APP_HELP};
 
 static const MenuCategory CATEGORIES[] = {
     {"WI-FI", "WI-FI AUDIT TOOLS",
-     "Wardriving, rogue AP detection, channel analysis, network recon and PMKID / handshake capture.",
+     "Wardriving, Wi-Fi channel analysis and network recon. Rogue AP detection is under Blue Team; PMKID capture under Red Team.",
      CAT_WIFI, sizeof(CAT_WIFI) / sizeof(CAT_WIFI[0])},
     {"BLE & MESH", "BLUETOOTH + LORA MESH",
      "BLE device scanning, cross-radio signal tracking, and a real MeshCore chat node.",

@@ -323,12 +323,12 @@ you own or are explicitly authorized to test.**
 
 ## Menu and adding functions
 
-The Pager boots to a main menu of categories — **Wi-Fi** (Wardrive, WD Core, WD Upload, Rogue AP,
-Wifi Chans, Net Recon, Pmkid Cap), **BLE & Mesh** (BLE Scan, BLE Audit, Fox Hunt, MC Chat), **Radio & NFC**
+The Pager boots to a main menu of categories — **Wi-Fi** (Wardrive, WD Core, WD Upload,
+Wifi Chans, Net Recon), **BLE & Mesh** (BLE Scan, BLE Audit, Fox Hunt, MC Chat), **Radio & NFC**
 (Subghz View, NFC Inspect), **Blue Team** (Deauth Det, Probe Log, New Dev Watch, Beacon Anom, BLE
 Tracker, Pcap Sniff, Station List, Karma Detect, Audit Report, PMF Check, Rogue AP), **Red Team** (AP Stress, Deauth Cap, PW Test, Beacon Flood, Evil Twin,
-Pmkid Cap — all transmit, each behind a confirm), **Settings**, and **Help**. Some apps appear in more
-than one category (Rogue AP and Pmkid Cap). A category with only one app in it (Settings, for
+Pmkid Cap — all transmit, each behind a confirm), **Settings**, and **Help**. Each app lives in exactly
+one category — Rogue AP under Blue Team, Pmkid Cap under Red Team. A category with only one app in it (Settings, for
 now) opens straight to that app instead of showing a pointless one-item list first. Unused rows in
 a list are just blank now — no "EMPTY SLOT" placeholder.
 Turn the wheel to select, press the wheel (or Enter, or the number key) to open a category, then
