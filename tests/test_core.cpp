@@ -7,6 +7,8 @@
 #include "../src/hexutil.h"
 #include "../src/theme_remap.h"
 #include "../src/mc_util.h"
+#include "../src/pmkid_util.h"
+#include "../src/psram_alloc.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -216,6 +218,133 @@ static void testMcFilterAndNote()
     CHECK(mcMenuNote(12, 0, 1, tiny, sizeof(tiny)) == 2 && strlen(tiny) < sizeof(tiny));
 }
 
+static void testPmkid()
+{
+    // 1. Truncated / invalid frames
+    PmkApSecurity sec;
+    CHECK(!pmkParseBeacon(nullptr, 0, sec));
+    uint8_t shortFrame[30] = {0};
+    CHECK(!pmkParseBeacon(shortFrame, sizeof(shortFrame), sec));
+
+    // 2. Synthetic WPA2-PSK Beacon: 24-byte MAC header + 12-byte fixed parameters = 36 bytes
+    // Followed by Tag 48 (RSN)
+    uint8_t beaconWpa2[36 + 2 + 20] = {0};
+    uint8_t *ie = beaconWpa2 + 36;
+    ie[0] = 0x30; ie[1] = 20; // Tag 48, len 20
+    ie[2] = 0x01; ie[3] = 0x00; // version 1
+    ie[4] = 0x00; ie[5] = 0x0F; ie[6] = 0xAC; ie[7] = 0x04; // group CCMP
+    ie[8] = 0x01; ie[9] = 0x00; // 1 pairwise cipher
+    ie[10] = 0x00; ie[11] = 0x0F; ie[12] = 0xAC; ie[13] = 0x04; // CCMP
+    ie[14] = 0x01; ie[15] = 0x00; // 1 AKM
+    ie[16] = 0x00; ie[17] = 0x0F; ie[18] = 0xAC; ie[19] = 0x02; // PSK
+    ie[20] = 0x00; ie[21] = 0x00; // RSN cap
+
+    PmkApSecurity s1;
+    CHECK(pmkParseBeacon(beaconWpa2, sizeof(beaconWpa2), s1));
+    CHECK(s1.hasRsn && s1.supportsCcmp && s1.supportsPsk && !s1.supportsTkip && !s1.supportsSae);
+
+    uint8_t out[32];
+    int n = pmkBuildSecurityIe(s1, 0, out);
+    CHECK(n == 22 && out[0] == 0x30 && out[1] == 20 && out[13] == 0x04 && out[19] == 0x02);
+
+    // 3. WPA3 Transition Mode: CCMP + AKM PSK (2) and SAE (8), MFPC=1
+    uint8_t beaconWpa3Trans[36 + 2 + 24] = {0};
+    ie = beaconWpa3Trans + 36;
+    ie[0] = 0x30; ie[1] = 24; // Tag 48, len 24
+    ie[2] = 0x01; ie[3] = 0x00; // version 1
+    ie[4] = 0x00; ie[5] = 0x0F; ie[6] = 0xAC; ie[7] = 0x04; // group CCMP
+    ie[8] = 0x01; ie[9] = 0x00; // 1 pairwise cipher
+    ie[10] = 0x00; ie[11] = 0x0F; ie[12] = 0xAC; ie[13] = 0x04; // CCMP
+    ie[14] = 0x02; ie[15] = 0x00; // 2 AKMs
+    ie[16] = 0x00; ie[17] = 0x0F; ie[18] = 0xAC; ie[19] = 0x02; // PSK
+    ie[20] = 0x00; ie[21] = 0x0F; ie[22] = 0xAC; ie[23] = 0x08; // SAE
+    ie[24] = 0x80; ie[25] = 0x00; // MFPC=1, MFPR=0
+
+    PmkApSecurity s2;
+    CHECK(pmkParseBeacon(beaconWpa3Trans, sizeof(beaconWpa3Trans), s2));
+    CHECK(s2.hasRsn && s2.supportsCcmp && s2.supportsPsk && s2.supportsSae && s2.mfpCapable && !s2.mfpRequired);
+
+    n = pmkBuildSecurityIe(s2, 0, out);
+    // Even in WPA3 Transition mode, for PMKID we request WPA2-PSK (AKM 2, CCMP, cap MFPR=0)
+    CHECK(n == 22 && out[0] == 0x30 && out[13] == 0x04 && out[19] == 0x02 && out[20] == 0x00);
+
+    // 4. Legacy TKIP-only AP
+    uint8_t beaconTkip[36 + 2 + 20] = {0};
+    ie = beaconTkip + 36;
+    ie[0] = 0x30; ie[1] = 20;
+    ie[2] = 0x01; ie[3] = 0x00;
+    ie[4] = 0x00; ie[5] = 0x0F; ie[6] = 0xAC; ie[7] = 0x02; // group TKIP
+    ie[8] = 0x01; ie[9] = 0x00;
+    ie[10] = 0x00; ie[11] = 0x0F; ie[12] = 0xAC; ie[13] = 0x02; // pairwise TKIP
+    ie[14] = 0x01; ie[15] = 0x00;
+    ie[16] = 0x00; ie[17] = 0x0F; ie[18] = 0xAC; ie[19] = 0x02; // AKM PSK
+    ie[20] = 0x00; ie[21] = 0x00;
+
+    PmkApSecurity s3;
+    CHECK(pmkParseBeacon(beaconTkip, sizeof(beaconTkip), s3));
+    CHECK(s3.hasRsn && !s3.supportsCcmp && s3.supportsTkip);
+    n = pmkBuildSecurityIe(s3, 0, out);
+    CHECK(n == 22 && out[13] == 0x02); // Must choose TKIP (0x02)
+
+    // 5. WPA1 Vendor IE (Tag 221)
+    uint8_t beaconWpa1[36 + 2 + 22] = {0};
+    ie = beaconWpa1 + 36;
+    ie[0] = 0xDD; ie[1] = 22; // Tag 221, len 22
+    ie[2] = 0x00; ie[3] = 0x50; ie[4] = 0xF2; ie[5] = 0x01; // OUI MS WPA
+    ie[6] = 0x01; ie[7] = 0x00; // version 1
+    ie[8] = 0x00; ie[9] = 0x50; ie[10] = 0xF2; ie[11] = 0x02; // multicast TKIP
+    ie[12] = 0x01; ie[13] = 0x00; // 1 unicast
+    ie[14] = 0x00; ie[15] = 0x50; ie[16] = 0xF2; ie[17] = 0x02; // unicast TKIP
+    ie[18] = 0x01; ie[19] = 0x00; // 1 AKM
+    ie[20] = 0x00; ie[21] = 0x50; ie[22] = 0xF2; ie[23] = 0x02; // AKM PSK
+
+    PmkApSecurity s4;
+    CHECK(pmkParseBeacon(beaconWpa1, sizeof(beaconWpa1), s4));
+    CHECK(!s4.hasRsn && s4.hasWpa1 && s4.supportsTkip && s4.supportsPsk);
+    n = pmkBuildSecurityIe(s4, 0, out);
+    CHECK(n == 24 && out[0] == 0xDD && out[17] == 0x02);
+
+    // Test SAE frame parsing & commit building
+    uint8_t saeBody[120];
+    int saeLen = pmkBuildSaeCommitBody(saeBody, 19);
+    CHECK(saeLen == 104);
+    CHECK(saeBody[0] == 0x03 && saeBody[1] == 0x00); // algo = 3 (SAE)
+    CHECK(saeBody[2] == 0x01 && saeBody[3] == 0x00); // seq = 1 (Commit)
+    CHECK(saeBody[4] == 0x00 && saeBody[5] == 0x00); // status = 0
+    CHECK(saeBody[6] == 19 && saeBody[7] == 0);      // group = 19 (P-256)
+
+    // Assemble mock 802.11 auth frame
+    uint8_t mockAuth[24 + 104];
+    memset(mockAuth, 0, sizeof(mockAuth));
+    mockAuth[0] = 0xB0; mockAuth[1] = 0x00; // type=mgmt(0), subtype=auth(11)
+    memcpy(mockAuth + 24, saeBody, saeLen);
+    uint16_t tSeq = 0, st = 0;
+    CHECK(pmkIsSaeAuth(mockAuth, sizeof(mockAuth), tSeq, st));
+    CHECK(tSeq == 1 && st == 0);
+
+    // Open System Auth (algo 0) should return false for SAE
+    mockAuth[24] = 0x00;
+    CHECK(!pmkIsSaeAuth(mockAuth, sizeof(mockAuth), tSeq, st));
+}
+
+static void testPsramAlloc()
+{
+    psram_unordered_map<uint64_t, int8_t> map;
+    for (uint64_t i = 1; i <= 1000; i++) {
+        map[i] = (int8_t)(-(i % 90));
+    }
+    CHECK(map.size() == 1000);
+    CHECK(map[42] == (int8_t)(-(42 % 90)));
+    map.erase(42);
+    CHECK(map.size() == 999);
+    CHECK(map.find(42) == map.end());
+
+    psram_vector<uint32_t> vec;
+    for (uint32_t i = 0; i < 500; i++) vec.push_back(i * 2);
+    CHECK(vec.size() == 500);
+    CHECK(vec[250] == 500);
+}
+
 int main()
 {
     testParse();
@@ -225,6 +354,8 @@ int main()
     testRemap();
     testMcUtil();
     testMcFilterAndNote();
+    testPmkid();
+    testPsramAlloc();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
