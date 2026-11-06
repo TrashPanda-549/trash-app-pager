@@ -57,12 +57,20 @@ static const HelpPage HELP_PAGES[] = {
 static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
 
 static lv_obj_t *helpScr, *helpHead, *helpList, *helpBody;
+static const int HELP_ROWS = 9;      // titles visible in the left column at once
 static int       helpSel = 0;
+static int       helpTop = 0;        // first visible title; the window scrolls with the selection
 
 static void helpUpdateUi()
 {
+    // Scroll the title list so the selected page stays visible (the column can't show all of them).
+    if (helpSel < helpTop)              helpTop = helpSel;
+    if (helpSel >= helpTop + HELP_ROWS) helpTop = helpSel - HELP_ROWS + 1;
+    int end = helpTop + HELP_ROWS;
+    if (end > HELP_COUNT) end = HELP_COUNT;
+
     String list;
-    for (int i = 0; i < HELP_COUNT; i++) {
+    for (int i = helpTop; i < end; i++) {
         list += String(i == helpSel ? "#" HEX_CYAN " > " : "#" HEX_DIM "   ") + HELP_PAGES[i].title + "#\n";
     }
     lv_label_set_text(helpList, list.c_str());
