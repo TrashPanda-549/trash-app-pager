@@ -386,12 +386,50 @@ E closes the open files and starts a new session (counters reset, the next fix o
 files). Files also roll over at 50,000 rows. The Pager boots stopped; press G to begin (START_ON_BOOT in main.cpp controls this).
 
 Scroll wheel: turn to zoom the map (clockwise = in, zoom 12 to 15), press to return to zoom 15.
-Map tiles live on the card as /tiles/<zoom>/<x>/<y>.raw, made by `python tools/make_tiles.py --zoom N`.
+Map tiles live on the card as /tiles/<zoom>/<x>/<y>.raw. The map follows your GPS fix, so tiles for
+any area work - the bundled set is just Denver. Make your own area below.
 Map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
 
 Check a file before uploading:
 
     python tools/validate_wigle.py wardrive-20261102-140309.csv
+
+## Offline map tiles (make your own)
+
+The Wardrive map is fully offline. It centres on your GPS fix and draws 256x256 tiles read from the
+SD card at `/tiles/<zoom>/<x>/<y>.raw`, so tiles for **any** place on Earth work - the bundled set
+just happens to be Denver. To map your own area, render a tile pack once and copy it to the card.
+
+**1. Install the two libraries the tool needs** (one-time; needs Python 3.9+):
+
+    python -m pip install pmtiles pillow
+
+**2. Find the bounding box for your area** - `west,south,east,north` in decimal degrees. Draw a box at
+[bboxfinder.com](http://bboxfinder.com) and copy the four numbers it prints (already in W,S,E,N order).
+
+**3. Render the tiles** - zoom 12-15 (the range the map uses) in one command:
+
+    python tools/make_tiles.py --bbox <W>,<S>,<E>,<N> --out tiles
+
+For example, central London:
+
+    python tools/make_tiles.py --bbox -0.25,51.44,0.02,51.56 --out tiles
+
+The tool prints the tile count and size first. A metro area is roughly 150-250 MB and takes 10-20
+minutes - it streams only the bytes it needs from a Protomaps daily build. Re-running skips tiles
+already made, so you can stop and resume.
+
+**4. Copy the `tiles` folder to the root of the SD card**, so the card has `/tiles/12/...` through
+`/tiles/15/...`. Put the card back in the Pager, open Wardrive, and the map is yours.
+
+Tips:
+- `--preview-only` renders a 3x3 PNG sample to `sim/tiles_preview.png` and writes no tiles - a quick
+  way to check the look before a full render.
+- `--zoom 15` (or `14-15`) makes a smaller pack if you only want close-in detail; the map just shows
+  blank if you zoom out past what you rendered.
+- Area and render time both grow fast, so keep the box to the ground you'll actually drive.
+
+Map data (c) OpenStreetMap contributors (ODbL). Basemap tiles by Protomaps.
 
 ## Themes and help
 

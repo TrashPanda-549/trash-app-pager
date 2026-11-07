@@ -8,9 +8,10 @@ palette, and writes raw RGB565 files the firmware loads from the SD card:
 Copy the whole "tiles" folder to the root of the SD card (/tiles/15/x/y.raw).
 
 Usage:
-    python tools/make_tiles.py                       # Denver metro, zoom 15
-    python tools/make_tiles.py --bbox -105.05,39.68,-104.93,39.79 --out tiles
-    python tools/make_tiles.py --preview-only        # 3x3 PNG around downtown, nothing else
+    python tools/make_tiles.py                       # Denver metro, zoom 12-15 (the firmware's range)
+    python tools/make_tiles.py --bbox -0.25,51.44,0.02,51.56 --out tiles   # your own area
+    python tools/make_tiles.py --zoom 15             # just the detailed street level
+    python tools/make_tiles.py --preview-only        # 3x3 PNG sample, nothing written
 
 Map data (c) OpenStreetMap contributors (ODbL). Basemap tiles by Protomaps.
 """
@@ -326,14 +327,31 @@ def fetch(reader, z, x, y):
     return decode_tile(data)
 
 
+def parse_zooms(spec):
+    """'15' -> [15]; '12-15' -> [12,13,14,15]; '12,14' -> [12,14]."""
+    out = set()
+    for part in str(spec).split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            out.update(range(int(a), int(b) + 1))
+        elif part:
+            out.add(int(part))
+    return sorted(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bbox", default="-105.15,39.55,-104.70,39.95", help="west,south,east,north")
-    ap.add_argument("--zoom", type=int, default=15)
+    ap.add_argument("--zoom", default="12-15", help="single like 15, or a range like 12-15 (firmware uses 12-15)")
     ap.add_argument("--build", default="20261102", help="Protomaps build date")
     ap.add_argument("--out", default="tiles")
     ap.add_argument("--preview-only", action="store_true")
     args = ap.parse_args()
+    zooms = parse_zooms(args.zoom)
+    if not zooms:
+        print("no zoom levels in --zoom %r" % args.zoom)
+        return
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out_dir = args.out if os.path.isabs(args.out) else os.path.join(root, args.out)
@@ -341,46 +359,55 @@ def main():
     reader = Reader(src.get_bytes)
 
     if args.preview_only:
-        cx, cy = deg2tile(39.7392, -104.9903, args.zoom)
+        z = max(zooms)
+        cx, cy = deg2tile(39.7392, -104.9903, z)
         sheet = Image.new("RGB", (TILE * 3, TILE * 3))
         for dy in range(-1, 2):
             for dx in range(-1, 2):
-                layers = fetch(reader, args.zoom, cx + dx, cy + dy)
-                sheet.paste(render(layers, args.zoom) if layers else Image.new("RGB", (TILE, TILE), BG),
+                layers = fetch(reader, z, cx + dx, cy + dy)
+                sheet.paste(render(layers, z) if layers else Image.new("RGB", (TILE, TILE), BG),
                             ((dx + 1) * TILE, (dy + 1) * TILE))
         path = os.path.join(root, "sim", "tiles_preview.png")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         sheet.save(path)
-        print("wrote", path, "(tiles around", cx, cy, ")")
+        print("wrote", path, "(zoom %d, tiles around %d %d)" % (z, cx, cy))
         return
 
     w, s, e, n = [float(v) for v in args.bbox.split(",")]
-    x0, y1 = deg2tile(s, w, args.zoom)
-    x1, y0 = deg2tile(n, e, args.zoom)
-    total = (x1 - x0 + 1) * (y1 - y0 + 1)
-    print("zoom %d: x %d..%d, y %d..%d = %d tiles (%.0f MB on the SD card)" %
-          (args.zoom, x0, x1, y0, y1, total, total * TILE * TILE * 2 / 1048576))
+
+    plan = []
+    grand = 0
+    for z in zooms:
+        x0, y1 = deg2tile(s, w, z)
+        x1, y0 = deg2tile(n, e, z)
+        n_tiles = (x1 - x0 + 1) * (y1 - y0 + 1)
+        plan.append((z, x0, x1, y0, y1, n_tiles))
+        grand += n_tiles
+    print("bbox %s, zoom %s: %d tiles, ~%.0f MB on the SD card" %
+          (args.bbox, args.zoom, grand, grand * TILE * TILE * 2 / 1048576))
 
     done = skipped = empty = 0
     t0 = time.time()
-    for x in range(x0, x1 + 1):
-        for y in range(y0, y1 + 1):
-            path = os.path.join(out_dir, str(args.zoom), str(x), "%d.raw" % y)
-            if os.path.exists(path) and os.path.getsize(path) == TILE * TILE * 2:
-                skipped += 1
-                continue
-            layers = fetch(reader, args.zoom, x, y)
-            img = render(layers, args.zoom) if layers else Image.new("RGB", (TILE, TILE), BG)
-            if not layers:
-                empty += 1
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(rgb565(img))
-            done += 1
-            if done % 25 == 0:
-                rate = done / (time.time() - t0)
-                print("  %d/%d tiles (%.1f/s, ~%d min left)" % (done + skipped, total, rate,
-                                                           (total - done - skipped) / max(rate, 0.01) / 60), flush=True)
+    for z, x0, x1, y0, y1, n_tiles in plan:
+        print("zoom %d: x %d..%d, y %d..%d = %d tiles" % (z, x0, x1, y0, y1, n_tiles))
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                path = os.path.join(out_dir, str(z), str(x), "%d.raw" % y)
+                if os.path.exists(path) and os.path.getsize(path) == TILE * TILE * 2:
+                    skipped += 1
+                    continue
+                layers = fetch(reader, z, x, y)
+                img = render(layers, z) if layers else Image.new("RGB", (TILE, TILE), BG)
+                if not layers:
+                    empty += 1
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(rgb565(img))
+                done += 1
+                if done % 25 == 0:
+                    rate = done / (time.time() - t0)
+                    print("  %d/%d tiles (%.1f/s, ~%d min left)" % (done + skipped, grand, rate,
+                                                               (grand - done - skipped) / max(rate, 0.01) / 60), flush=True)
     print("done: %d written, %d already present, %d without data" % (done, skipped, empty))
 
 
