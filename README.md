@@ -52,6 +52,16 @@ Replace `COM18` with the Pager's port (Device Manager → Ports (COM & LPT)), or
 takes several minutes. If the upload can't connect, hold **BOOT**, tap **RESET**, release BOOT, and
 retry. To build without flashing, use `python -m platformio run`.
 
+**Reproducible build.** The ESP32 platform, LVGL and LilyGoLib are pinned to exact versions in
+`platformio.ini` (not floating `^` ranges), so a clean checkout builds the same bytes on any machine
+and on CI. The project also ships its own `include/lv_conf.h` — LVGL is pointed at it explicitly via
+`tools/lv_conf_path.py` (which sets `LV_CONF_PATH`) instead of letting LVGL discover a config on the
+include path. That matters because LilyGoLib bundles its own `lv_conf.h` with `LV_USE_SNAPSHOT` off,
+which the screen-mirror feature needs on; owning the file keeps the flag set no matter what a
+dependency reinstall writes. GitHub Actions builds this same configuration on every push (see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)). If you bump LVGL or LilyGoLib, re-diff
+`include/lv_conf.h` against the library's own `lv_conf.h` and keep `LV_USE_SNAPSHOT 1`.
+
 ## Install: flash a prebuilt firmware from your browser (no build tools)
 
 You need a `firmware.factory.bin` (bootloader, partition table and app in one file) from whoever
