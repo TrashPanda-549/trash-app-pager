@@ -499,3 +499,10 @@ blank for a C5 Wardriver node.
   [skonSolo / olosnoks](https://github.com/olosnoks) ([WarHog](https://github.com/olosnoks/warhog)) and
   [Hamspiced](https://github.com/Hamspiced/piglet) ([Piglet](https://github.com/Hamspiced/piglet)).
 - MeshCore library (MIT) under `lib/MeshCoreLib`; map data (c) OpenStreetMap contributors, basemap tiles by Protomaps.
+
+## License
+
+This project is licensed under the MIT License; see the [LICENSE](LICENSE) file for the full text.
+
+Vendored components under `lib/` retain their own licenses: `lib/ed25519` is zlib-style
+(see `lib/ed25519/license.txt`) and `lib/MeshCoreLib` is MIT (see `lib/MeshCoreLib/NOTICE.txt`).
