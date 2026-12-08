@@ -121,7 +121,7 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
 <main>
   <section>
     <h1>Pager Simulator</h1>
-    <p class="sub">Stats on the left, map on the right, at the Pager's 480 &times; 222 resolution. GPS, Wi-Fi and the map are made up; the map here is a preview of the real offline Denver tiles. Before a fix it sits on downtown Denver; flip GPS to "No fix" to see that state.</p>
+    <p class="sub">Stats on the left, map on the right, at the Pager's 480 &times; 222 resolution. GPS, Wi-Fi and the map are made up; the map here is a preview of the real offline city tiles. Before a fix it sits on the city center; flip GPS to "No fix" to see that state.</p>
 
     <div class="device">
       <div class="stage" id="stage">
@@ -217,7 +217,7 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
   var state = {
     logging: true, gps: "fix", sd: true, rate: 3, hasLog: true, zoom: 15,
     unique: 142, rows: 168,
-    recent: [entry("WF", "MySpectrumWiFi5E-2G", -71), entry("MT", "!1a2b3c4d", -97), entry("MC", "Hilltop-Rptr", -104, true), entry("WF", "xfinitywifi", -64)],
+    recent: [entry("WF", "MySpectrumWiFi5E-2G", -71), entry("MT", "!1a2b3c4d", -97), entry("MC", "Ridge-Rptr", -104, true), entry("WF", "xfinitywifi", -64)],
     sats: 9, hdop: 1.1, meshMode: "ALL", mt: 7, mc: 4, rep: 2, ble: 11, trkUntil: 0
   };
   var aps = []; // dots on the map in world pixels
@@ -334,7 +334,7 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
       ctx.fillStyle = "#ff2a6d"; ctx.beginPath(); ctx.arc(w / 2, h / 2, 4, 0, 6.2832); ctx.fill();
       ctx.strokeStyle = "#00f0ff"; ctx.lineWidth = 2; ctx.stroke();
     } else {
-      // No fix: the map stays on downtown Denver, no position dot, and a tag along the bottom.
+      // No fix: the map stays on the city center, no position dot, and a tag along the bottom.
       ctx.fillStyle = "rgba(7,5,15,.8)"; ctx.fillRect(w / 2 - 74, h - 34, 148, 26);
       ctx.fillStyle = "#ff2a6d"; ctx.font = "16px Montserrat, sans-serif"; ctx.textAlign = "center";
       ctx.fillText("WAITING FOR GPS", w / 2, h - 15);
@@ -380,7 +380,7 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
   function openMenu() { menuEl.hidden = false; state.logging = false; render(); }
   var MODES = ["ALL", "MT", "MC", "OFF"];
   function cycleMesh() { state.meshMode = MODES[(MODES.indexOf(state.meshMode) + 1) % 4]; render(); }
-  var MESH = [["MT", "!1a2b3c4d"], ["MT", "!9f03e1b7"], ["MC", "Hilltop-Rptr", true], ["MC", "DenverNorth", true], ["MC", "Rusty"], ["MT", "!00c4a5e2"]];
+  var MESH = [["MT", "!1a2b3c4d"], ["MT", "!9f03e1b7"], ["MC", "Ridge-Rptr", true], ["MC", "North-Relay", true], ["MC", "Operator"], ["MT", "!00c4a5e2"]];
   setInterval(function () {
     if (!state.logging || state.meshMode === "OFF") return;
     var pool = MESH.filter(function (m) { return state.meshMode === "ALL" || m[0] === state.meshMode; });
