@@ -5,6 +5,30 @@ By default it listens for beacons only (passive, no probe requests); key A in Wa
 active scanning (see "Scan modes" below). Tags each network with the on-board GPS position and
 writes WiGLE CSV v1.6 files to `/loot/wardrive/` on the SD card. Space pauses/resumes.
 
+## What's new in 1.1.0
+
+- **Surv Scan** (Blue Team) — a new passive watch for Axon body cameras / Tasers, Flock plate
+  cameras, Cradlepoint routers and the BLE serial modules found inside some card skimmers, on BLE and
+  2.4 GHz Wi-Fi at once. Each match is graded HIGH / MED / LOW and logged to `/loot/surv.csv`.
+- **COPS+ROBBERS** (Blue Team) — a new passive detector for Flock ALPR cameras ("cops", Wi-Fi OUI and
+  SSID plus BLE name) and Bluetooth card skimmers ("robbers", BLE module name and MAC prefix). Hits
+  are scored HI (two signals) or LO (one) and logged to `/loot/cops/`.
+- **Detection pop-up** — a new COPS+ROBBERS detection pops up over whatever screen is showing: a
+  flashing light bar, a siren or cash-register chirp and a haptic buzz for HI hits, a small card and a
+  blip for LO ones. Any key closes it; `M` in the app mutes the sound. Flock hits from the main menu's
+  own auto-join Wi-Fi scan pop up too.
+- **Bluetooth card-skimmer detection** in COPS+ROBBERS (BLE only: the ESP32-S3 cannot hear
+  Bluetooth Classic modules such as the HC-05 / HC-06).
+- Both detectors read one shared table of MAC prefixes and skimmer module names
+  (`src/detect_signatures.cpp`); each keeps its own matching rules.
+- The Help screen's title list now scrolls to follow the selection.
+- `tools/make_tiles.py` renders a range of zoom levels in one run (see "Offline map tiles").
+- The browser simulator (`sim/pager-sim.html`) has a COPS+ROBBERS screen with its pop-ups.
+- Builds are reproducible (pinned platform and libraries, the project's own `lv_conf.h`), and CI
+  keeps the built `firmware.factory.bin` as a downloadable artifact.
+
+Surv Scan and COPS+ROBBERS have not yet been verified on real hardware.
+
 ## Screenshots
 
 Captured straight from the device's screen (480x222, shown at 2x).
