@@ -1,5 +1,6 @@
 // Host-side tests for the pure logic in src/ (no Arduino, no radio). Run with tests/run.sh.
 #include <stdio.h>
+#include <ctype.h>
 #include <string>
 #include <vector>
 #include "../src/wdcore_parse.h"
@@ -18,6 +19,7 @@
 #include "../src/sta_parse.h"
 #include "../src/karma_parse.h"
 #include "../src/rsn_parse.h"
+#include "../src/flock_signatures.h"   // .cpp is compiled alongside by run.sh
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -693,6 +695,58 @@ static void testPmf()
     CHECK(!pmfParse(f, 63).valid);
 }
 
+// Flock ALPR signatures (src/flock_signatures.*, copied from the cops-and-robbers repo).
+static void testFlock()
+{
+    // OUI table: case-insensitive, needs the full "AA:BB:CC"
+    for (size_t i = 0; i < FLOCK_OUI_COUNT; i++) {
+        char mac[32];
+        snprintf(mac, sizeof(mac), "%s:01:02:03", FLOCK_OUIS[i]);
+        CHECK(flockOuiMatch(mac));
+        for (char *p = mac; *p; p++) *p = (char)tolower((unsigned char)*p);
+        CHECK(flockOuiMatch(mac));
+    }
+    CHECK(!flockOuiMatch("AA:BB:CC:00:00:00"));
+    CHECK(!flockOuiMatch("B4:1E:5"));
+    CHECK(!flockOuiMatch(nullptr));
+
+    // SSID rules
+    CHECK(isFlockSSID("Flock") && isFlockSSID("Flock-A1B2C3") && isFlockSSID("FLOCK-A1B2C3") && isFlockSSID("flocknet"));
+    CHECK(!isFlockSSID("Flock-A1B2C") && !isFlockSSID("flock") && !isFlockSSID("") && !isFlockSSID(nullptr));
+
+    // BLE names
+    CHECK(flockBleNameMatch("Penguin-0042") && flockBleNameMatch("FS Ext Battery") && flockBleNameMatch("FlockCam1"));
+    CHECK(!flockBleNameMatch("Penguin") && !flockBleNameMatch("pigvision") && !flockBleNameMatch(nullptr));
+
+    // Scores and confidence: single signals are logged as "low", OUI+SSID is "high"
+    CHECK(flockWifiScore("B4:1E:52:00:00:01", "home") == FLOCK_SCORE_OUI);
+    CHECK(flockWifiScore("AA:BB:CC:00:00:01", "Flock") == FLOCK_SCORE_SSID);
+    CHECK(flockWifiScore("B4:1E:52:00:00:01", "Flock") == FLOCK_SCORE_OUI + FLOCK_SCORE_SSID);
+    CHECK(flockWifiScore("AA:BB:CC:00:00:01", "home") == 0);
+    CHECK(flockBleScore("Penguin-1") == FLOCK_SCORE_BLE_NAME && flockBleScore("Phone") == 0);
+    CHECK(!strcmp(flockConfidence(0), ""));
+    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_OUI), "low"));
+    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_SSID), "low"));
+    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_BLE_NAME), "low"));
+    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_THRESHOLD), "high"));
+    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_OUI + FLOCK_SCORE_SSID), "high"));
+
+    // CSV: header, a row with a fix, a row without one, quoting, and buffer limits
+    char b[256];
+    CHECK(flockCsvHeader(b, sizeof(b)) == strlen(b));
+    CHECK(!strcmp(b, "timestamp,mac,name,rssi,radio,score,confidence,lat,lon,type,source\n"));
+    flockCsvRow(b, sizeof(b), "2026-12-16 01:02:03", "B4:1E:52:00:00:01", "Flock-A1B2C3", -67, "wifi", 90,
+                "45.123456", "-122.654321");
+    CHECK(!strcmp(b, "2026-12-16 01:02:03,B4:1E:52:00:00:01,Flock-A1B2C3,-67,wifi,90,high,45.123456,-122.654321,FLOCK,flock\n"));
+    flockCsvRow(b, sizeof(b), "", "11:22:33:44:55:66", "Penguin-7", -80, "ble", 40, "", "");
+    CHECK(!strcmp(b, ",11:22:33:44:55:66,Penguin-7,-80,ble,40,low,,,FLOCK,flock\n"));
+    flockCsvRow(b, sizeof(b), "t", "m", "a,\"b\"", 1, "wifi", 50, nullptr, nullptr);
+    CHECK(!strcmp(b, "t,m,\"a,\"\"b\"\"\",1,wifi,50,low,,,FLOCK,flock\n"));
+    char small[10];
+    CHECK(flockCsvRow(small, sizeof(small), "t", "m", "n", 1, "wifi", 90, "", "") == 0 && small[0] == 0);
+    CHECK(flockCsvHeader(nullptr, 10) == 0);
+}
+
 
 int main()
 {
@@ -712,6 +766,7 @@ int main()
     testWpa();
     testStaKarma();
     testPmf();
+    testFlock();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
