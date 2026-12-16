@@ -1,6 +1,7 @@
 #include "app_settings.h"
 #include "app_common.h"
 #include "app_netrecon.h"
+#include "app_flock.h"
 #include "settings_backup.h"
 #include "meshcore_node.h"
 #include "wdupload.h"
@@ -179,6 +180,7 @@ void autoWifiTick()
         }
         int best = -1, bestRssi = -1000;
         for (int i = 0; i < n; i++) {
+            flockIdleScanEntry(i);   // COPS+ROBBERS: Flock matches seen from the menu pop up and log
             String s = WiFi.SSID(i);
             for (int k = 0; k < knownCount; k++)
                 if (s == knownNets[k].ssid && WiFi.RSSI(i) > bestRssi) { best = k; bestRssi = WiFi.RSSI(i); }

@@ -69,6 +69,7 @@
 #include "app_pmf.h"
 #include "app_audit.h"
 #include "app_flock.h"
+#include "detect_alert.h"
 #include "deauthdet.h"   // deauthBegin()
 #include "probelog.h"    // probeBegin()
 #include "pcapsniff.h"   // pcapBegin()
@@ -371,6 +372,7 @@ void setup()
     themeLoad();            // the saved palette, before any screen is built
     settingsLoad();
     scanModeLoad();
+    alertBegin();           // COPS+ROBBERS pop-up: saved alert-sound setting
     instance.setBrightness(settingsBrightness);
 
     showSplash();
@@ -466,6 +468,14 @@ void loop()
         instance.kb.setBrightness(0);
         screenDimmed = true;
     }
+
+    // A detection pop-up (detect_alert.cpp) is dismissed by the first key, wheel turn or press, and
+    // that input stops here instead of also reaching the menu or app underneath.
+    if (alertActive() && (c != 0 || wheel != 0 || press)) {
+        alertDismiss();
+        c = 0; wheel = 0; press = false;
+    }
+    alertTick();
 
     if (wardriveIsScanning()) wardriveHandleScanResult();        // let a Wi-Fi scan finish even after leaving Wardrive
     if (foxIsScanning()) foxPollScan();      // same, for Fox Hunt's own scan

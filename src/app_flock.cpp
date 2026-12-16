@@ -22,6 +22,7 @@
 #include "ble.h"
 #include "psram_alloc.h"
 #include "flock_signatures.h"
+#include "detect_alert.h"
 #include <string.h>
 
 // ---------------------------------------------------------------- layout (px) ----------
@@ -47,7 +48,7 @@ static const int FL_STRONG_Y    = 128;                    // strongest-hit block
 // ---------------------------------------------------------------- strings ----------------
 #define FL_STR_RUNNING  "SCANNING"
 #define FL_STR_STOPPED  "STOPPED"
-#define FL_STR_HINT     "WHEEL SCROLL  G/S RUN  E NEW FILE"
+#define FL_STR_HINT     "WHEEL SCROLL  G/S RUN  E FILE  M SOUND"
 #define FL_STR_NO_HITS  "NO HITS YET"
 #define FL_STR_ALERT    "FLOCK\nNEARBY"     // a high-confidence hit within FL_NEARBY_MS
 #define FL_STR_LOWSIG   "LOW\nSIGNALS"      // only low-confidence hits within FL_NEARBY_MS
@@ -56,7 +57,6 @@ static const int FL_STRONG_Y    = 128;                    // strongest-hit block
 #define FL_STR_LO       "LO"
 #define FL_STR_WIFI     "WF"                // row radio tags
 #define FL_STR_BLE      "BT"
-#define FL_STR_TOAST    "#" HEX_MAG " FLOCK!# "   // + name, on every new or upgraded high hit
 
 // ---------------------------------------------------------------- timing / limits --------
 static const uint16_t FL_DWELL_MS     = 250;    // passive dwell per Wi-Fi channel (~3.3 s a sweep)
@@ -74,6 +74,7 @@ struct FlockHit {
     int8_t   rssi;        // latest
     uint8_t  score;       // highest seen
     bool     ble;
+    char     why[12];   // match reason shown in the pop-up
     uint32_t lastMs;
 };
 
@@ -175,14 +176,23 @@ static void flLogRow(const FlockHit &h)
 }
 
 // ---------------------------------------------------------------- detection ---------------
+// Pop-up (detect_alert.cpp) for a new hit or a low -> high upgrade.
 static void flAlert(const FlockHit &h)
 {
-    char msg[64];
-    snprintf(msg, sizeof(msg), FL_STR_TOAST "%s", h.name[0] ? uiSafe(String(h.name)).c_str() : "(no name)");
-    toast(msg);
+    DetectAlert a{};
+    a.kind = DK_FLOCK;
+    a.ble = h.ble;
+    a.score = h.score;
+    a.rssi = h.rssi;
+    memcpy(a.mac, h.mac, 6);
+    strncpy(a.name, h.name, sizeof(a.name) - 1);
+    strncpy(a.why, h.why, sizeof(a.why) - 1);
+    alertShow(a);
 }
 
-static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble, int score)
+// Shared by the app's own scans, its BLE drain and the menu's idle Wi-Fi scan, so a device pops up
+// and is logged once, and again only when it upgrades from low to high confidence.
+static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble, int score, const char *why)
 {
     if (score <= 0) return;
     uint64_t key = flKey(mac, ble);
@@ -197,19 +207,20 @@ static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble
         n.rssi = (int8_t)rssi;
         n.score = (uint8_t)score;
         n.ble = ble;
+        strncpy(n.why, why, sizeof(n.why) - 1);
         n.lastMs = now;
         h = &flSeen.emplace(key, n).first->second;
         if (flIsHigh(score)) flHigh++; else flLow++;
         flRecentPush(key);
         flLogRow(*h);
-        if (flIsHigh(score)) flAlert(*h);
+        flAlert(*h);
     } else {
         h = &it->second;
         h->rssi = (int8_t)rssi;
         h->lastMs = now;
         if (name && name[0]) strncpy(h->name, name, sizeof(h->name) - 1);
         bool wasHigh = flIsHigh(h->score);
-        if (score > h->score) h->score = (uint8_t)score;
+        if (score > h->score) { h->score = (uint8_t)score; strncpy(h->why, why, sizeof(h->why) - 1); }
         if (!wasHigh && flIsHigh(h->score)) {   // low -> high upgrade: log it again and alert
             flLow--; flHigh++;
             flRecentPush(key);
@@ -220,6 +231,22 @@ static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble
     if (flIsHigh(h->score)) flLastHighMs = now; else flLastLowMs = now;
 }
 
+// One Wi-Fi scan result, already in WiFi's result list at index i.
+static void flWifiEntry(int i)
+{
+    uint8_t *b = WiFi.BSSID(i);
+    if (!b) return;
+    char bssid[18];
+    snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
+    String ssid = WiFi.SSID(i);
+    bool oui = flockOuiMatch(bssid), name = isFlockSSID(ssid.c_str());
+    if (!oui && !name) return;
+    flHandleHit(b, ssid.c_str(), WiFi.RSSI(i), false, flockWifiScore(bssid, ssid.c_str()),
+                oui && name ? "OUI+SSID" : oui ? "OUI" : "SSID");
+}
+
+void flockIdleScanEntry(int i) { flWifiEntry(i); }
+
 void flockPollScan()
 {
     if (!flScanning) return;
@@ -229,15 +256,7 @@ void flockPollScan()
     flScanDoneMs = millis();
     if (flActive && n >= 0) {
         flScans++;
-        for (int i = 0; i < n; i++) {
-            uint8_t *b = WiFi.BSSID(i);
-            if (!b) continue;
-            char bssid[18];
-            snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
-            String ssid = WiFi.SSID(i);
-            int score = flockWifiScore(bssid, ssid.c_str());
-            if (score > 0) flHandleHit(b, ssid.c_str(), WiFi.RSSI(i), false, score);
-        }
+        for (int i = 0; i < n; i++) flWifiEntry(i);
     }
     WiFi.scanDelete();
 }
@@ -302,8 +321,9 @@ static void flUpdateUi()
 {
     uint32_t now = millis();
     const char *gps = fixGood() ? "#" HEX_GREEN " FIX#" : (gpsClockValid() ? "#" HEX_YEL " CLOCK#" : "#" HEX_MAG " NO FIX#");
-    lv_label_set_text_fmt(flHead, "#%s %s#  %s", flRunning ? HEX_CYAN : HEX_MAG,
-                          flRunning ? FL_STR_RUNNING : FL_STR_STOPPED, gps);
+    lv_label_set_text_fmt(flHead, "#%s %s#  %s%s", flRunning ? HEX_CYAN : HEX_MAG,
+                          flRunning ? FL_STR_RUNNING : FL_STR_STOPPED, gps,
+                          alertSoundOn() ? "" : "  #" HEX_YEL " MUTE#");
     flRefreshList();
 
     bool hiNear = flLastHighMs && now - flLastHighMs < FL_NEARBY_MS;
@@ -409,14 +429,12 @@ static void flStop()
     toast("#" HEX_MAG " STOPPED#");
 }
 
+// The hit table, list and counters cover the whole boot session (the menu's idle scan feeds them
+// too), so entering the app again does not clear them or re-alert devices already seen.
 static void flEnter()
 {
-    flCloseFile();
-    flSeen.clear();
-    flRecentN = flTop = 0;
-    flHigh = flLow = flScans = flRows = flUnlogged = 0;
-    flLastHighMs = flLastLowMs = 0;
-    flTableFull = flFileErr = false;
+    flTop = 0;
+    flFileErr = false;
     flScanDoneMs = millis() - FL_SCAN_GAP_MS;
     flActive = true;
     lv_screen_load(flScr);
@@ -441,13 +459,17 @@ static void flLoop(char c, int wheel, bool)
     else if (c == 's' || c == 'S') { if (flRunning) flStop(); }
     else if (c == ' ') { if (flRunning) flStop(); else flStart(); }
     else if (c == 'e' || c == 'E') { flCloseFile(); toast("#" HEX_GREEN " FILE CLOSED#"); }
+    else if (c == 'm' || c == 'M') {
+        alertSetSound(!alertSoundOn());
+        toast(alertSoundOn() ? "#" HEX_GREEN " ALERT SOUND ON#" : "#" HEX_YEL " ALERT SOUND MUTED#");
+    }
 
     if (wheel) { flTop += wheel; flRefreshList(); }
 
     BleEvent ev;
     while (blePoll(ev)) {
         if (!flRunning) continue;   // drain anyway so stale events don't pile up
-        flHandleHit(ev.mac, ev.name, ev.rssi, true, flockBleScore(ev.name));
+        flHandleHit(ev.mac, ev.name, ev.rssi, true, flockBleScore(ev.name), "BLE NAME");
     }
     flStartScanIfIdle();
     flockPollScan();
