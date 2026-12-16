@@ -19,7 +19,7 @@
 #include "../src/sta_parse.h"
 #include "../src/karma_parse.h"
 #include "../src/rsn_parse.h"
-#include "../src/flock_signatures.h"   // .cpp is compiled alongside by run.sh
+#include "../src/detect_signatures.h"   // .cpp is compiled alongside by run.sh
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -695,7 +695,7 @@ static void testPmf()
     CHECK(!pmfParse(f, 63).valid);
 }
 
-// Flock ALPR signatures (src/flock_signatures.*, copied from the cops-and-robbers repo).
+// Cops and Robbers signatures (src/detect_signatures.*, copied from the cops-and-robbers repo).
 static void testFlock()
 {
     // OUI table: case-insensitive, needs the full "AA:BB:CC"
@@ -724,27 +724,54 @@ static void testFlock()
     CHECK(flockWifiScore("B4:1E:52:00:00:01", "Flock") == FLOCK_SCORE_OUI + FLOCK_SCORE_SSID);
     CHECK(flockWifiScore("AA:BB:CC:00:00:01", "home") == 0);
     CHECK(flockBleScore("Penguin-1") == FLOCK_SCORE_BLE_NAME && flockBleScore("Phone") == 0);
-    CHECK(!strcmp(flockConfidence(0), ""));
-    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_OUI), "low"));
-    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_SSID), "low"));
-    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_BLE_NAME), "low"));
-    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_THRESHOLD), "high"));
-    CHECK(!strcmp(flockConfidence(FLOCK_SCORE_OUI + FLOCK_SCORE_SSID), "high"));
+    CHECK(!strcmp(detectConfidence(0), ""));
+    CHECK(!strcmp(detectConfidence(FLOCK_SCORE_OUI), "low"));
+    CHECK(!strcmp(detectConfidence(FLOCK_SCORE_SSID), "low"));
+    CHECK(!strcmp(detectConfidence(FLOCK_SCORE_BLE_NAME), "low"));
+    CHECK(!strcmp(detectConfidence(DETECT_SCORE_THRESHOLD), "high"));
+    CHECK(!strcmp(detectConfidence(FLOCK_SCORE_OUI + FLOCK_SCORE_SSID), "high"));
 
     // CSV: header, a row with a fix, a row without one, quoting, and buffer limits
     char b[256];
-    CHECK(flockCsvHeader(b, sizeof(b)) == strlen(b));
+    CHECK(detectCsvHeader(b, sizeof(b)) == strlen(b));
     CHECK(!strcmp(b, "timestamp,mac,name,rssi,radio,score,confidence,lat,lon,type,source\n"));
-    flockCsvRow(b, sizeof(b), "2026-12-16 01:02:03", "B4:1E:52:00:00:01", "Flock-A1B2C3", -67, "wifi", 90,
-                "45.123456", "-122.654321");
+    detectCsvRow(b, sizeof(b), "2026-12-16 01:02:03", "B4:1E:52:00:00:01", "Flock-A1B2C3", -67, "wifi", 90,
+                 "45.123456", "-122.654321", "FLOCK", "flock");
     CHECK(!strcmp(b, "2026-12-16 01:02:03,B4:1E:52:00:00:01,Flock-A1B2C3,-67,wifi,90,high,45.123456,-122.654321,FLOCK,flock\n"));
-    flockCsvRow(b, sizeof(b), "", "11:22:33:44:55:66", "Penguin-7", -80, "ble", 40, "", "");
+    detectCsvRow(b, sizeof(b), "", "11:22:33:44:55:66", "Penguin-7", -80, "ble", 40, "", "", "FLOCK", "flock");
     CHECK(!strcmp(b, ",11:22:33:44:55:66,Penguin-7,-80,ble,40,low,,,FLOCK,flock\n"));
-    flockCsvRow(b, sizeof(b), "t", "m", "a,\"b\"", 1, "wifi", 50, nullptr, nullptr);
+    detectCsvRow(b, sizeof(b), "t", "m", "a,\"b\"", 1, "wifi", 50, nullptr, nullptr, "FLOCK", "flock");
     CHECK(!strcmp(b, "t,m,\"a,\"\"b\"\"\",1,wifi,50,low,,,FLOCK,flock\n"));
     char small[10];
-    CHECK(flockCsvRow(small, sizeof(small), "t", "m", "n", 1, "wifi", 90, "", "") == 0 && small[0] == 0);
-    CHECK(flockCsvHeader(nullptr, 10) == 0);
+    CHECK(detectCsvRow(small, sizeof(small), "t", "m", "n", 1, "wifi", 90, "", "", "FLOCK", "flock") == 0 && small[0] == 0);
+    CHECK(detectCsvHeader(nullptr, 10) == 0);
+
+    // Flock OUI added in the second pass
+    CHECK(FLOCK_OUI_COUNT == 18 && flockOuiMatch("E4:AA:EA:10:20:30") && flockOuiMatch("e4:aa:ea:10:20:30"));
+
+    // Skimmers: name substrings (case-sensitive), MAC prefixes (case-insensitive), scores
+    for (size_t i = 0; i < SKIMMER_NAME_COUNT; i++) {
+        char nm[48];
+        snprintf(nm, sizeof(nm), "x%sy", SKIMMER_NAMES[i]);
+        CHECK(skimmerNameMatch(SKIMMER_NAMES[i]) && skimmerNameMatch(nm));
+        CHECK(skimmerBleScore("AA:BB:CC:00:00:00", SKIMMER_NAMES[i]) == SKIMMER_SCORE_NAME);
+    }
+    CHECK(!skimmerNameMatch("hc-05") && !skimmerNameMatch("HC-04") && !skimmerNameMatch("RNBT") &&
+          !skimmerNameMatch("HM-1") && !skimmerNameMatch("JDY") && !skimmerNameMatch("") && !skimmerNameMatch(nullptr));
+    for (size_t i = 0; i < SKIMMER_MAC_PREFIX_COUNT; i++) {
+        char mac[32];
+        snprintf(mac, sizeof(mac), "%s:01:02:03", SKIMMER_MAC_PREFIXES[i]);
+        CHECK(skimmerMacMatch(mac) && skimmerBleScore(mac, "Phone") == SKIMMER_SCORE_MAC);
+        for (char *p = mac; *p; p++) *p = (char)tolower((unsigned char)*p);
+        CHECK(skimmerMacMatch(mac));
+    }
+    CHECK(!skimmerMacMatch("00:06:67:01:02:03") && !skimmerMacMatch("98:D3:3") && !skimmerMacMatch(nullptr));
+    CHECK(skimmerBleScore("00:06:66:01:02:03", "HC-05") == 90 && skimmerBleScore("AA:BB:CC:00:00:00", "Phone") == 0);
+    CHECK(!strcmp(detectConfidence(skimmerBleScore("AA:BB:CC:00:00:00", "HC-05")), "low"));
+    CHECK(!strcmp(detectConfidence(skimmerBleScore("98:D3:31:01:02:03", "")), "low"));
+    CHECK(!strcmp(detectConfidence(skimmerBleScore("98:D3:31:01:02:03", "JDY-31")), "high"));
+    detectCsvRow(b, sizeof(b), "t", "00:06:66:01:02:03", "HC-05", -70, "ble", 90, "", "", "SKIMMER", "skimmer");
+    CHECK(!strcmp(b, "t,00:06:66:01:02:03,HC-05,-70,ble,90,high,,,SKIMMER,skimmer\n"));
 }
 
 

@@ -54,7 +54,7 @@ static const HelpPage HELP_PAGES[] = {
     {"BLE AUDIT",
      "GATT + pairing.\nWheel: scroll\nPress: connect (blocks)\nR: rescan\nShows services, chars\n(R/W/N/I) + ENC/AUTH/\nBOND. Back: disconnect.\nYour own gear."},
     {"COPS+ROBBERS",
-     "Flock ALPR detector.\nWi-Fi OUI/SSID + BLE\nname. HI = OUI+SSID,\nLO = one signal only.\nG/S start/stop\nE: new log file\nWheel: scroll hits\n/loot/flock/. RX only."},
+     "Cops: Flock cameras.\nRobbers: BT skimmers.\nHI = 2 signals, LO = 1\nG/S run  E new file\nM: alert sound on/off\nAny key closes popup\nLogs /loot/cops/\nRX only."},
 };
 static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
 

@@ -17,7 +17,7 @@
 
 #include "detect_alert.h"
 #include "app_common.h"
-#include "flock_signatures.h"
+#include "detect_signatures.h"
 #include <Preferences.h>
 
 // ---------------------------------------------------------------- tuning -----------------
@@ -142,7 +142,7 @@ static uint32_t    alColA = 0, alColB = 0, alUntil = 0, alClosedMs = 0;
 static DetectAlert alQ[AL_QUEUE];
 static int         alQN = 0;
 
-static bool alIsHigh(const DetectAlert &a) { return a.score >= FLOCK_SCORE_THRESHOLD; }
+static bool alIsHigh(const DetectAlert &a) { return a.score >= DETECT_SCORE_THRESHOLD; }
 
 static void alFlashCb(lv_timer_t *)
 {

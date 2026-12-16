@@ -1,18 +1,24 @@
-// COPS+ROBBERS: passive Flock ALPR camera detector.
+// COPS+ROBBERS: passive detector for Flock ALPR cameras ("cops") and Bluetooth card skimmers
+// ("robbers"). Signatures, scores and CSV rows come from detect_signatures.{h,cpp}.
 //
-// Wi-Fi: back-to-back passive scans (nothing is transmitted), each BSSID scored by flockWifiScore()
-//        (OUI +40, SSID +50). BLE: the shared passive scanner (ble.cpp) runs the whole time and its
-//        events are drained every loop pass, scored by flockBleScore() (+40 on a name match).
-// Every hit with a score > 0 is logged: "high" confidence at >= FLOCK_SCORE_THRESHOLD (70, only
-// OUI+SSID reaches it today), "low" below that (OUI-only, SSID-only, BLE-name-only).
+// Wi-Fi (Flock only): back-to-back passive scans (nothing is transmitted), each BSSID scored by
+//        flockWifiScore() (OUI +40, SSID +50).
+// BLE (Flock and skimmers): the shared passive scanner (ble.cpp) runs while the app is open and its
+//        events are drained every loop pass: flockBleScore() (+40 on a name match) and
+//        skimmerBleScore() (name +40, MAC prefix +50). BLE stays paused at the menu, so skimmers are
+//        only detected inside the app.
+// Every hit with a score > 0 is logged: "high" confidence at >= DETECT_SCORE_THRESHOLD (70: Flock
+// OUI+SSID, skimmer name+MAC), "low" below that (any single signal).
 //
-// Log: /loot/flock/flock-YYYYMMDD-HHMMSS.csv, deliberately NOT /loot/wardrive/ (the WiGLE uploader
-// scans that folder). Hits are logged with or without a GPS fix:
+// Log: /loot/cops/cops-YYYYMMDD-HHMMSS.csv, deliberately NOT /loot/wardrive/ (the WiGLE uploader
+// scans that folder). One file for both detectors; the type/source columns say which. Hits are
+// logged with or without a GPS fix:
 //   - no fix          -> lat/lon columns left empty
-//   - no GPS clock    -> file /loot/flock/flock-noclock-NNNN.csv (first unused number) and the
+//   - no GPS clock    -> file /loot/cops/cops-noclock-NNNN.csv (first unused number) and the
 //                        timestamp column holds "uptime+<seconds>s" instead of a UTC date/time
-// A MAC is logged once when first seen, and once more if it later upgrades from low to high
-// confidence; ordinary re-sightings only update the screen.
+// A device is logged (and pops up, see detect_alert.cpp) once when first seen and once more if it
+// upgrades from low to high confidence; ordinary re-sightings only update the screen. The table is
+// kept for the whole boot session and is shared with the menu's idle Wi-Fi scan hook.
 //
 // The layout below is a first pass. Positions, sizes, timings and on-screen strings are grouped at
 // the top so they can be tuned without reading the logic.
@@ -21,7 +27,7 @@
 #include "app_common.h"
 #include "ble.h"
 #include "psram_alloc.h"
-#include "flock_signatures.h"
+#include "detect_signatures.h"
 #include "detect_alert.h"
 #include <string.h>
 
@@ -35,28 +41,37 @@ static const int FL_ROWS        = 6;                      // rows visible at onc
 static const int FL_ROW_W       = COL_W - 8;
 static const int FL_HINT_X      = 5,   FL_HINT_Y = -5;    // bottom-left hint (offset from bottom)
 static const int FL_PANEL_PAD   = 10;                     // right panel inner padding
-static const int FL_STATUS_Y    = 2;                      // big status word, panel-relative
-static const int FL_COUNTS_Y    = 60;                     // counters block, panel-relative (below a 2-line status)
-static const int FL_STRONG_Y    = 128;                    // strongest-hit block, panel-relative
+static const int FL_STATUS_Y    = 0;                      // status word, panel-relative
+static const int FL_COUNTS_Y    = 32;                     // counters block (5 lines), panel-relative
+static const int FL_STRONG_Y    = 118;                    // strongest-hit block (4 lines), panel-relative
 
 #define FL_FONT_HEAD   lv_font_montserrat_20
 #define FL_FONT_ROW    lv_font_montserrat_14
 #define FL_FONT_HINT   lv_font_montserrat_12
-#define FL_FONT_STATUS lv_font_montserrat_24
+#define FL_FONT_STATUS lv_font_montserrat_20
 #define FL_FONT_PANEL  lv_font_montserrat_14
 
-// ---------------------------------------------------------------- strings ----------------
+// ---------------------------------------------------------------- strings / colours --------
 #define FL_STR_RUNNING  "SCANNING"
 #define FL_STR_STOPPED  "STOPPED"
-#define FL_STR_HINT     "WHEEL SCROLL  G/S RUN  E FILE  M SOUND"
+#define FL_STR_HINT     "G/S RUN  E NEW FILE  M SOUND"   // wheel scrolls the list
 #define FL_STR_NO_HITS  "NO HITS YET"
-#define FL_STR_ALERT    "FLOCK\nNEARBY"     // a high-confidence hit within FL_NEARBY_MS
-#define FL_STR_LOWSIG   "LOW\nSIGNALS"      // only low-confidence hits within FL_NEARBY_MS
+#define FL_STR_COPS     "COPS NEARBY"       // a high Flock hit within FL_NEARBY_MS
+#define FL_STR_ROBBERS  "ROBBER NEARBY"     // a high skimmer hit within FL_NEARBY_MS
+#define FL_STR_LOWSIG   "LOW SIGNALS"       // only low-confidence hits within FL_NEARBY_MS
 #define FL_STR_CLEAR    "ALL CLEAR"
 #define FL_STR_HI       "HI"                // row confidence markers
 #define FL_STR_LO       "LO"
-#define FL_STR_WIFI     "WF"                // row radio tags
+#define FL_STR_WIFI     "WF"                // row tags: Flock over Wi-Fi / BLE, skimmer
 #define FL_STR_BLE      "BT"
+#define FL_STR_SKIM     "SK"
+#define FL_LOG_DIR      "/loot/cops"
+#define FL_LOG_PREFIX   "cops"
+// Colour per detector (high confidence); low confidence always uses C_YEL / HEX_YEL.
+#define FL_COP_C        C_RED
+#define FL_COP_HEX      HEX_RED
+#define FL_ROB_C        C_GREEN
+#define FL_ROB_HEX      HEX_GREEN
 
 // ---------------------------------------------------------------- timing / limits --------
 static const uint16_t FL_DWELL_MS     = 250;    // passive dwell per Wi-Fi channel (~3.3 s a sweep)
@@ -73,16 +88,19 @@ struct FlockHit {
     char     name[33];    // SSID or BLE name, raw (uiSafe() before display)
     int8_t   rssi;        // latest
     uint8_t  score;       // highest seen
+    uint8_t  kind;        // DetectKind: DK_FLOCK or DK_SKIMMER
     bool     ble;
-    char     why[12];   // match reason shown in the pop-up
+    char     why[12];     // match reason shown in the pop-up
     uint32_t lastMs;
 };
 
-static psram_unordered_map<uint64_t, FlockHit> flSeen;   // key: 48-bit MAC, bit 48 set for BLE
+// key: 48-bit MAC, bit 48 set for BLE, bit 49 set for a skimmer entry
+static psram_unordered_map<uint64_t, FlockHit> flSeen;
 static uint64_t flRecent[FL_RECENT];
 static int      flRecentN = 0, flTop = 0;
-static uint32_t flHigh = 0, flLow = 0, flScans = 0, flRows = 0, flUnlogged = 0;
-static uint32_t flLastHighMs = 0, flLastLowMs = 0;
+static uint32_t flCopHigh = 0, flCopLow = 0, flRobHigh = 0, flRobLow = 0;
+static uint32_t flScans = 0, flRows = 0, flUnlogged = 0;
+static uint32_t flLastCopMs = 0, flLastRobMs = 0, flLastLowMs = 0;
 static bool     flActive = false;     // the app is on screen
 static bool     flRunning = false;    // scanning (G/S)
 static bool     flScanning = false;   // a Wi-Fi scan of ours is in flight
@@ -97,14 +115,16 @@ static lv_obj_t *flRowBox[FL_ROWS], *flRowBar[FL_ROWS], *flRowText[FL_ROWS];
 
 bool flockIsScanning() { return flScanning; }
 
-static uint64_t flKey(const uint8_t *mac, bool ble)
+static uint64_t flKey(const uint8_t *mac, bool ble, uint8_t kind)
 {
     uint64_t k = 0;
     for (int i = 0; i < 6; i++) k = (k << 8) | mac[i];
-    return ble ? (k | (1ULL << 48)) : k;
+    if (ble) k |= 1ULL << 48;
+    if (kind == DK_SKIMMER) k |= 1ULL << 49;
+    return k;
 }
 
-static bool flIsHigh(int score) { return score >= FLOCK_SCORE_THRESHOLD; }
+static bool flIsHigh(int score) { return score >= DETECT_SCORE_THRESHOLD; }
 
 static void flRecentPush(uint64_t key)
 {
@@ -114,6 +134,11 @@ static void flRecentPush(uint64_t key)
     if (at >= FL_RECENT) at = FL_RECENT - 1;           // list full: the oldest falls off
     for (int i = at; i > 0; i--) flRecent[i] = flRecent[i - 1];
     flRecent[0] = key;
+}
+
+static void flMacStr(const uint8_t *m, char *out, size_t n)
+{
+    snprintf(out, n, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
 // ---------------------------------------------------------------- logging -----------------
@@ -128,15 +153,14 @@ static bool flOpenLog()
     if (flFile) return true;
     if (!sdOk) return false;
     SD.mkdir("/loot");
-    SD.mkdir("/loot/flock");
+    SD.mkdir(FL_LOG_DIR);
     if (gpsClockValid()) {
-        snprintf(flPath, sizeof(flPath), "/loot/flock/flock-%04u%02u%02u-%02u%02u%02u.csv",
+        snprintf(flPath, sizeof(flPath), FL_LOG_DIR "/" FL_LOG_PREFIX "-%04u%02u%02u-%02u%02u%02u.csv",
                  instance.gps.date.year(), instance.gps.date.month(), instance.gps.date.day(),
                  instance.gps.time.hour(), instance.gps.time.minute(), instance.gps.time.second());
     } else {
-        unsigned n = 0;
-        for (; n < 10000; n++) {
-            snprintf(flPath, sizeof(flPath), "/loot/flock/flock-noclock-%04u.csv", n);
+        for (unsigned n = 0; n < 10000; n++) {
+            snprintf(flPath, sizeof(flPath), FL_LOG_DIR "/" FL_LOG_PREFIX "-noclock-%04u.csv", n);
             if (!SD.exists(flPath)) break;
         }
     }
@@ -144,7 +168,7 @@ static bool flOpenLog()
     if (!flFile) { flFileErr = true; flPath[0] = 0; return false; }
     flFileErr = false;
     char hdr[96];
-    size_t n = flockCsvHeader(hdr, sizeof(hdr));
+    size_t n = detectCsvHeader(hdr, sizeof(hdr));
     flFile.write((const uint8_t *)hdr, n);
     flFile.flush();
     return true;
@@ -165,10 +189,11 @@ static void flLogRow(const FlockHit &h)
         snprintf(lat, sizeof(lat), "%.6f", instance.gps.location.lat());
         snprintf(lon, sizeof(lon), "%.6f", instance.gps.location.lng());
     }
-    snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
-             h.mac[0], h.mac[1], h.mac[2], h.mac[3], h.mac[4], h.mac[5]);
+    flMacStr(h.mac, mac, sizeof(mac));
+    bool rob = h.kind == DK_SKIMMER;
     char row[256];
-    size_t n = flockCsvRow(row, sizeof(row), ts, mac, h.name, h.rssi, h.ble ? "ble" : "wifi", h.score, lat, lon);
+    size_t n = detectCsvRow(row, sizeof(row), ts, mac, h.name, h.rssi, h.ble ? "ble" : "wifi", h.score, lat, lon,
+                            rob ? "SKIMMER" : "FLOCK", rob ? "skimmer" : "flock");
     if (!n) { flUnlogged++; return; }
     flFile.write((const uint8_t *)row, n);
     flFile.flush();
@@ -180,7 +205,7 @@ static void flLogRow(const FlockHit &h)
 static void flAlert(const FlockHit &h)
 {
     DetectAlert a{};
-    a.kind = DK_FLOCK;
+    a.kind = (DetectKind)h.kind;
     a.ble = h.ble;
     a.score = h.score;
     a.rssi = h.rssi;
@@ -190,12 +215,19 @@ static void flAlert(const FlockHit &h)
     alertShow(a);
 }
 
+static void flCount(uint8_t kind, bool high, int delta)
+{
+    uint32_t &c = kind == DK_SKIMMER ? (high ? flRobHigh : flRobLow) : (high ? flCopHigh : flCopLow);
+    c += delta;
+}
+
 // Shared by the app's own scans, its BLE drain and the menu's idle Wi-Fi scan, so a device pops up
 // and is logged once, and again only when it upgrades from low to high confidence.
-static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble, int score, const char *why)
+static void flHandleHit(uint8_t kind, const uint8_t *mac, const char *name, int rssi, bool ble, int score,
+                        const char *why)
 {
     if (score <= 0) return;
-    uint64_t key = flKey(mac, ble);
+    uint64_t key = flKey(mac, ble, kind);
     uint32_t now = millis();
     auto it = flSeen.find(key);
     FlockHit *h;
@@ -206,11 +238,12 @@ static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble
         strncpy(n.name, name ? name : "", sizeof(n.name) - 1);
         n.rssi = (int8_t)rssi;
         n.score = (uint8_t)score;
+        n.kind = kind;
         n.ble = ble;
         strncpy(n.why, why, sizeof(n.why) - 1);
         n.lastMs = now;
         h = &flSeen.emplace(key, n).first->second;
-        if (flIsHigh(score)) flHigh++; else flLow++;
+        flCount(kind, flIsHigh(score), 1);
         flRecentPush(key);
         flLogRow(*h);
         flAlert(*h);
@@ -222,13 +255,16 @@ static void flHandleHit(const uint8_t *mac, const char *name, int rssi, bool ble
         bool wasHigh = flIsHigh(h->score);
         if (score > h->score) { h->score = (uint8_t)score; strncpy(h->why, why, sizeof(h->why) - 1); }
         if (!wasHigh && flIsHigh(h->score)) {   // low -> high upgrade: log it again and alert
-            flLow--; flHigh++;
+            flCount(kind, false, -1);
+            flCount(kind, true, 1);
             flRecentPush(key);
             flLogRow(*h);
             flAlert(*h);
         }
     }
-    if (flIsHigh(h->score)) flLastHighMs = now; else flLastLowMs = now;
+    if (!flIsHigh(h->score)) flLastLowMs = now;
+    else if (kind == DK_SKIMMER) flLastRobMs = now;
+    else flLastCopMs = now;
 }
 
 // One Wi-Fi scan result, already in WiFi's result list at index i.
@@ -237,12 +273,25 @@ static void flWifiEntry(int i)
     uint8_t *b = WiFi.BSSID(i);
     if (!b) return;
     char bssid[18];
-    snprintf(bssid, sizeof(bssid), "%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
+    flMacStr(b, bssid, sizeof(bssid));
     String ssid = WiFi.SSID(i);
     bool oui = flockOuiMatch(bssid), name = isFlockSSID(ssid.c_str());
     if (!oui && !name) return;
-    flHandleHit(b, ssid.c_str(), WiFi.RSSI(i), false, flockWifiScore(bssid, ssid.c_str()),
+    flHandleHit(DK_FLOCK, b, ssid.c_str(), WiFi.RSSI(i), false, flockWifiScore(bssid, ssid.c_str()),
                 oui && name ? "OUI+SSID" : oui ? "OUI" : "SSID");
+}
+
+static void flBleEvent(const BleEvent &ev)
+{
+    int flock = flockBleScore(ev.name);
+    if (flock > 0) flHandleHit(DK_FLOCK, ev.mac, ev.name, ev.rssi, true, flock, "BLE NAME");
+
+    char mac[18];
+    flMacStr(ev.mac, mac, sizeof(mac));
+    bool nm = skimmerNameMatch(ev.name), pre = skimmerMacMatch(mac);
+    if (nm || pre)
+        flHandleHit(DK_SKIMMER, ev.mac, ev.name, ev.rssi, true, skimmerBleScore(mac, ev.name),
+                    nm && pre ? "NAME+MAC" : nm ? "NAME" : "MAC");
 }
 
 void flockIdleScanEntry(int i) { flWifiEntry(i); }
@@ -285,25 +334,28 @@ static void flRefreshList()
         if (!h) {
             lv_label_set_text(flRowText[r], (flRecentN == 0 && r == 0) ? FL_STR_NO_HITS : "");
             lv_obj_set_style_text_color(flRowText[r], lv_color_hex(C_DIM), 0);
+            lv_obj_set_style_border_color(flRowBox[r], lv_color_hex(C_DIM), 0);
             lv_obj_set_style_border_opa(flRowBox[r], (flRecentN == 0 && r == 0) ? LV_OPA_30 : LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(flRowBox[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(flRowBar[r], LV_OPA_TRANSP, 0);
             continue;
         }
-        bool hi = flIsHigh(h->score);
+        bool hi = flIsHigh(h->score), rob = h->kind == DK_SKIMMER;
+        uint32_t col = !hi ? C_YEL : rob ? FL_ROB_C : FL_COP_C;
+        const char *hex = !hi ? HEX_YEL : rob ? FL_ROB_HEX : FL_COP_HEX;
         char label[24];
         if (h->name[0]) snprintf(label, sizeof(label), "%s", uiSafe(String(h->name)).c_str());
-        else snprintf(label, sizeof(label), "%02X:%02X:%02X:%02X:%02X:%02X",
-                      h->mac[0], h->mac[1], h->mac[2], h->mac[3], h->mac[4], h->mac[5]);
-        // Marker, radio and RSSI first so a long name only ever truncates its own tail.
-        lv_label_set_text_fmt(flRowText[r], "#%s %s# #%s %s# %d %s",
-                              hi ? HEX_MAG : HEX_YEL, hi ? FL_STR_HI : FL_STR_LO,
-                              HEX_CYAN, h->ble ? FL_STR_BLE : FL_STR_WIFI, (int)h->rssi, label);
+        else flMacStr(h->mac, label, sizeof(label));
+        // Marker, tag and RSSI first so a long name only ever truncates its own tail.
+        lv_label_set_text_fmt(flRowText[r], "#%s %s# #%s %s# %d %s", hex, hi ? FL_STR_HI : FL_STR_LO,
+                              rob ? FL_ROB_HEX : HEX_CYAN, rob ? FL_STR_SKIM : h->ble ? FL_STR_BLE : FL_STR_WIFI,
+                              (int)h->rssi, label);
         lv_obj_set_style_text_color(flRowText[r], lv_color_hex(hi ? C_TEXT : C_DIM), 0);
+        lv_obj_set_style_border_color(flRowBox[r], lv_color_hex(hi ? col : C_DIM), 0);
         lv_obj_set_style_border_opa(flRowBox[r], hi ? LV_OPA_COVER : LV_OPA_30, 0);
-        lv_obj_set_style_border_color(flRowBox[r], lv_color_hex(hi ? C_MAG : C_DIM), 0);
+        lv_obj_set_style_bg_color(flRowBox[r], lv_color_hex(col), 0);
         lv_obj_set_style_bg_opa(flRowBox[r], hi ? LV_OPA_30 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_color(flRowBar[r], lv_color_hex(hi ? C_MAG : C_YEL), 0);
+        lv_obj_set_style_bg_color(flRowBar[r], lv_color_hex(col), 0);
         lv_obj_set_style_bg_opa(flRowBar[r], hi ? LV_OPA_COVER : LV_OPA_50, 0);
     }
 }
@@ -326,20 +378,22 @@ static void flUpdateUi()
                           alertSoundOn() ? "" : "  #" HEX_YEL " MUTE#");
     flRefreshList();
 
-    bool hiNear = flLastHighMs && now - flLastHighMs < FL_NEARBY_MS;
-    bool loNear = flLastLowMs && now - flLastLowMs < FL_NEARBY_MS;
-    lv_label_set_text(flStatus, hiNear ? FL_STR_ALERT : loNear ? FL_STR_LOWSIG : FL_STR_CLEAR);
-    lv_obj_set_style_text_color(flStatus, lv_color_hex(hiNear ? C_MAG : loNear ? C_YEL : C_CYAN), 0);
+    bool cop = flLastCopMs && now - flLastCopMs < FL_NEARBY_MS;
+    bool rob = flLastRobMs && now - flLastRobMs < FL_NEARBY_MS;
+    bool low = flLastLowMs && now - flLastLowMs < FL_NEARBY_MS;
+    lv_label_set_text(flStatus, cop ? FL_STR_COPS : rob ? FL_STR_ROBBERS : low ? FL_STR_LOWSIG : FL_STR_CLEAR);
+    lv_obj_set_style_text_color(flStatus, lv_color_hex(cop ? FL_COP_C : rob ? FL_ROB_C : low ? C_YEL : C_CYAN), 0);
 
     const char *file = flPath[0] ? strrchr(flPath, '/') + 1 : "";
     char lost[24] = "";   // rows that could not be written (no SD, open failed)
     if (flUnlogged) snprintf(lost, sizeof(lost), "  #" HEX_RED " LOST# %u", (unsigned)flUnlogged);
     lv_label_set_text_fmt(flCounts,
-        "#" HEX_MAG " HIGH# %u  #" HEX_YEL " LOW# %u  #" HEX_DIM " ALL# %u\n"
+        "#" FL_COP_HEX " COPS#  #" HEX_DIM " HI# %u  #" HEX_DIM " LO# %u\n"
+        "#" FL_ROB_HEX " ROBBERS#  #" HEX_DIM " HI# %u  #" HEX_DIM " LO# %u\n"
         "#" HEX_DIM " SCANS# %u  #" HEX_DIM " ROWS# %u%s\n"
         "#" HEX_DIM " GPS# %s  #" HEX_DIM " LOG# %s\n"
         "#" HEX_DIM " %s#",
-        (unsigned)flHigh, (unsigned)flLow, (unsigned)(flHigh + flLow),
+        (unsigned)flCopHigh, (unsigned)flCopLow, (unsigned)flRobHigh, (unsigned)flRobLow,
         (unsigned)flScans, (unsigned)flRows, lost, gps, flLogState(), file);
 
     // Strongest hit heard within FL_STRONG_MS.
@@ -350,12 +404,14 @@ static void flUpdateUi()
         if (!best || it->second.rssi > best->rssi) best = &it->second;
     }
     if (best) {
-        bool hi = flIsHigh(best->score);
+        bool hi = flIsHigh(best->score), r = best->kind == DK_SKIMMER;
+        char macs[18];
+        flMacStr(best->mac, macs, sizeof(macs));
         lv_label_set_text_fmt(flStrong,
-            "#" HEX_DIM " STRONGEST NOW#\n#%s %s %u#  %d dB  %s\n%s\n#" HEX_DIM " %02X:%02X:%02X:%02X:%02X:%02X#",
-            hi ? HEX_MAG : HEX_YEL, hi ? "HIGH" : "LOW", (unsigned)best->score, (int)best->rssi,
-            best->ble ? "BLE" : "WIFI", best->name[0] ? uiSafe(String(best->name)).c_str() : "(no name)",
-            best->mac[0], best->mac[1], best->mac[2], best->mac[3], best->mac[4], best->mac[5]);
+            "#" HEX_DIM " STRONGEST NOW#\n#%s %s %s %u#  %d dB  %s\n%s\n#" HEX_DIM " %s#",
+            !hi ? HEX_YEL : r ? FL_ROB_HEX : FL_COP_HEX, r ? "SKIMMER" : "FLOCK", hi ? "HI" : "LO",
+            (unsigned)best->score, (int)best->rssi, best->ble ? "BLE" : "WIFI",
+            best->name[0] ? uiSafe(String(best->name)).c_str() : "(no name)", macs);
     } else {
         lv_label_set_text(flStrong, "#" HEX_DIM " STRONGEST NOW#\nnothing in the last minute");
     }
@@ -468,8 +524,7 @@ static void flLoop(char c, int wheel, bool)
 
     BleEvent ev;
     while (blePoll(ev)) {
-        if (!flRunning) continue;   // drain anyway so stale events don't pile up
-        flHandleHit(ev.mac, ev.name, ev.rssi, true, flockBleScore(ev.name), "BLE NAME");
+        if (flRunning) flBleEvent(ev);   // drain anyway when stopped so stale events don't pile up
     }
     flStartScanIfIdle();
     flockPollScan();
@@ -482,7 +537,7 @@ static void flLoop(char c, int wheel, bool)
 }
 
 const App appFlock = {
-    "COPS+ROBBERS", "FLOCK ALPR DETECTOR",
-    "Passively scans Wi-Fi (camera OUIs, Flock SSIDs) and BLE names for Flock ALPR camera gear. HIGH = OUI plus SSID; LOW = one signal only. Logs every hit to /loot/flock/, with or without GPS.",
+    "COPS+ROBBERS", "FLOCK + SKIMMER DETECTOR",
+    "Passive. Cops: Flock ALPR cameras (Wi-Fi OUI/SSID, BLE name). Robbers: Bluetooth card skimmers (BLE name, MAC). HI = two signals, LO = one. Logs to /loot/cops/.",
     flEnter, flLeave, flLoop, flBack
 };

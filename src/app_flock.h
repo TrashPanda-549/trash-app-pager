@@ -1,5 +1,6 @@
-// COPS+ROBBERS: passive Flock ALPR camera detector (Wi-Fi OUI/SSID + BLE name), logs hits to
-// /loot/flock/ on the SD card. Signatures live in flock_signatures.{h,cpp}.
+// COPS+ROBBERS: passive detector for Flock ALPR cameras (Wi-Fi OUI/SSID + BLE name) and Bluetooth
+// card skimmers (BLE name + MAC prefix); logs hits to /loot/cops/ on the SD card. Signatures live
+// in detect_signatures.{h,cpp}.
 #pragma once
 #include "app.h"
 
