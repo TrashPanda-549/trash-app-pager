@@ -37,3 +37,9 @@ jobs:
         run: pip install platformio
       - name: Build firmware
         run: pio run -e tlora_pager
+      - name: Upload firmware image
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-factory
+          path: .pio/build/tlora_pager/firmware.factory.bin
+          if-no-files-found: error
