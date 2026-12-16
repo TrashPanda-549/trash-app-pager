@@ -20,6 +20,8 @@ jobs:
   firmware-build:
     name: Firmware build (tlora_pager)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,3 +45,8 @@ jobs:
           name: firmware-factory
           path: .pio/build/tlora_pager/firmware.factory.bin
           if-no-files-found: error
+      - name: Attach image to a draft release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "tmp-surv-scan-build" --draft --target "${{ github.sha }}" --title "tmp surv-scan build" --notes "Temporary draft, safe to delete." .pio/build/tlora_pager/firmware.factory.bin
