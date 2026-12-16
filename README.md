@@ -258,6 +258,22 @@ These watch the air for attacks on your own networks. None of them transmit.
   heuristics as BLE Scan) and flags any that stay with you over time — seen for 5+ minutes across 10+
   sightings — as possibly following you. Walking around helps tell a follower from fixed background
   devices. A rough aid, not proof.
+- **Surv Scan** — passive watch for surveillance gear and card skimmers, on BLE and 2.4 GHz Wi-Fi at
+  once. Tags each match **AX** (Axon body cameras / Tasers, by MAC prefix `00:25:DF`), **FL** (Flock
+  plate cameras: `Flock-` setup SSIDs, `Penguin-` / `FS Ext Battery` battery packs, Flock's own MAC
+  prefix, and steady wildcard probes from chip prefixes field researchers have tied to the cameras),
+  **CP** (Cradlepoint routers, common in police vehicles but also in buses, kiosks and shops) or
+  **SK** (default names of BLE serial modules found inside some skimmers: HC-08, HMSoft, BT05, JDY-…).
+  Each match carries a confidence — red HIGH, yellow MED, dim LOW; `L` hides the LOW ones, `C` clears
+  the list, and pressing the wheel locks Wi-Fi onto the selected device's channel so its signal
+  updates fast enough to walk toward. Matches are appended to `/loot/surv.csv` with time and
+  position when there is a fix. Signatures and matching are in `src/survsig.h` (host-tested).
+  **Limits:** the ESP32-S3 has no Bluetooth Classic, so the classic HC-05 / HC-06 modules used in
+  most gas-pump skimmers are invisible to it, as is anything on 5 GHz Wi-Fi; skimmers that store
+  cards or sit over the slot emit nothing at all. A quiet list is not an all-clear, and a match is a
+  reason to look, not proof. Flock signatures come from the
+  [flock-you](https://github.com/colonelpanichacks/flock-you) project. Not yet verified on real
+  hardware.
 - **Pcap Sniff** — captures 802.11 management frames in promiscuous mode and writes them to
   `/loot/cap-NNNN.pcap` on the SD card (classic libpcap format, link type 105, 256-byte snap length)
   for Wireshark or hcxpcapngtool. Hops 1-13 or locks a channel (press). `DROPPED` counts frames lost
@@ -336,7 +352,7 @@ you own or are explicitly authorized to test.**
 The Pager boots to a main menu of categories — **Wi-Fi** (Wardrive, WD Core, WD Upload,
 Wifi Chans, Net Recon), **BLE & Mesh** (BLE Scan, BLE Audit, Fox Hunt, MC Chat), **Radio & NFC**
 (Subghz View, NFC Inspect), **Blue Team** (Deauth Det, Probe Log, New Dev Watch, Beacon Anom, BLE
-Tracker, Pcap Sniff, Station List, Karma Detect, Audit Report, PMF Check, Rogue AP), **Red Team** (AP Stress, Deauth Cap, PW Test, Beacon Flood, Evil Twin,
+Tracker, Surv Scan, Pcap Sniff, Station List, Karma Detect, Audit Report, PMF Check, Rogue AP), **Red Team** (AP Stress, Deauth Cap, PW Test, Beacon Flood, Evil Twin,
 Pmkid Cap — all transmit, each behind a confirm), **Settings**, and **Help**. Each app lives in exactly
 one category — Rogue AP under Blue Team, Pmkid Cap under Red Team. A category with only one app in it (Settings, for
 now) opens straight to that app instead of showing a pointless one-item list first. Unused rows in

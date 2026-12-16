@@ -53,6 +53,8 @@ static const HelpPage HELP_PAGES[] = {
      "802.11w / PMF status.\nWheel: scroll APs\nPress: lock/hop channel\nREQ=hardened CAP=opt\nOFF=deauth-vulnerable.\nBack: exit. RX only."},
     {"BLE AUDIT",
      "GATT + pairing.\nWheel: scroll\nPress: connect (blocks)\nR: rescan\nShows services, chars\n(R/W/N/I) + ENC/AUTH/\nBOND. Back: disconnect.\nYour own gear."},
+    {"SURV SCAN",
+     "Axon/Flock/router/\nskimmer-module watch.\nAX FL CP SK = kind.\nRed HIGH, yellow MED,\ndim LOW confidence.\nPress: lock Wi-Fi ch\nL: hide LOW  C: clear\nSaves /loot/surv.csv"},
 };
 static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
 
