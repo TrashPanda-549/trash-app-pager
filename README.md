@@ -276,6 +276,21 @@ These watch the air for attacks on your own networks. None of them transmit.
   **CAPABLE** = optional (clients without it can still be kicked), **OFF** = vulnerable. Pair it with AP
   Stress: if PMF is Required, your clients shouldn't drop. Receive only.
 - (**Rogue AP**, above, is also grouped here — it's an evil-twin detector.)
+- **COPS+ROBBERS** — passive detector for Flock ALPR camera gear ("cops") and Bluetooth gas-pump card
+  skimmers ("robbers"). Flock: back-to-back passive Wi-Fi scans matched on camera OUIs (+40) and Flock
+  SSID patterns (+50), plus BLE advertised names (+40). Skimmers: BLE names of serial modules seen in
+  skimmers (HC-05, HM-10, JDY-, ...; +40) and MAC prefixes `00:06:66` / `98:D3:31` (+50). A score of 70
+  or more (two signals) is **HI**, one signal is **LO**; both are listed and logged. Each new device (and
+  a later LO → HI upgrade) raises a pop-up over whatever screen is showing: HI gets a flashing light bar,
+  a siren chirp (cops) or a cash-register chirp (robbers) and a haptic buzz; LO gets a small calm card and
+  a blip. Any key closes the pop-up without reaching the screen underneath; `M` mutes the alert sound
+  (saved; the buzz stays). The main menu's own known-network auto-join scan is also checked for Flock
+  matches, so Wi-Fi hits can pop up from the menu; skimmer (BLE) detection only runs inside the app.
+  Every hit goes to `/loot/cops/cops-<date>-<time>.csv`, with or without a GPS fix (blank lat/lon;
+  without a GPS clock the file is `cops-noclock-NNNN.csv` and the timestamp is `uptime+<s>s`). Matching
+  logic is in `src/detect_signatures.{h,cpp}` (host-tested), copied from the separate cops-and-robbers
+  repo. Several skimmer modules (HC-05/06/03, RN42, RNBT) are Bluetooth Classic, which the ESP32-S3
+  cannot hear; only the BLE ones (HM-10, CC41-A, JDY- BLE parts) can match by name.
 
 ### Red team (authorized active tests — these TRANSMIT)
 
@@ -336,7 +351,7 @@ you own or are explicitly authorized to test.**
 The Pager boots to a main menu of categories — **Wi-Fi** (Wardrive, WD Core, WD Upload,
 Wifi Chans, Net Recon), **BLE & Mesh** (BLE Scan, BLE Audit, Fox Hunt, MC Chat), **Radio & NFC**
 (Subghz View, NFC Inspect), **Blue Team** (Deauth Det, Probe Log, New Dev Watch, Beacon Anom, BLE
-Tracker, Pcap Sniff, Station List, Karma Detect, Audit Report, PMF Check, Rogue AP), **Red Team** (AP Stress, Deauth Cap, PW Test, Beacon Flood, Evil Twin,
+Tracker, Pcap Sniff, Station List, Karma Detect, Audit Report, PMF Check, Rogue AP, COPS+ROBBERS), **Red Team** (AP Stress, Deauth Cap, PW Test, Beacon Flood, Evil Twin,
 Pmkid Cap — all transmit, each behind a confirm), **Settings**, and **Help**. Each app lives in exactly
 one category — Rogue AP under Blue Team, Pmkid Cap under Red Team. A category with only one app in it (Settings, for
 now) opens straight to that app instead of showing a pointless one-item list first. Unused rows in
@@ -366,6 +381,9 @@ Files on the SD card:
   `MfgrId` holds the Bluetooth SIG company ID in hex). Written by both the Wardrive app and the
   standalone BLE Scan app.
 - `/loot/wardrive/mesh-<date>-<time>.csv`: Meshtastic and MeshCore packets. Custom layout, not WiGLE.
+- `/loot/cops/cops-<date>-<time>.csv`: COPS+ROBBERS hits (Flock cameras and card skimmers), columns
+  `timestamp,mac,name,rssi,radio,score,confidence,lat,lon,type,source`. Kept out of `/loot/wardrive/`
+  so the uploader never sends it to WiGLE.
 - `/loot/handshakes/pmkid-<date>-<time>.pcap`: beacon/EAPOL captures from Pmkid Cap. See its entry
   under Apps above.
 - `/loot/network.csv`, `/loot/trusted_aps.csv`: config files you create yourself (Net Recon's
@@ -458,7 +476,8 @@ screen and radios off and the BOOT button wakes it. Settings and the SD card bac
 
 ## Tests
 
-The pure logic (record parser, WiGLE label map, hex coding, channel split, theme colour remap) has host
+The pure logic (record parser, WiGLE label map, hex coding, channel split, theme colour remap, Flock and
+skimmer signatures) has host
 tests that run on a PC. On Windows use WSL:
 
     wsl bash -c "cd /mnt/c/path/to/wardrive-pager/tests && bash run.sh"

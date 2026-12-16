@@ -85,6 +85,40 @@ h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
 .lcd .c-yel { color: #fcee0a; }
 .lcd .c-green { color: #05ffa1; }
 .lcd .c-dim { color: #8f7fc7; }
+.lcd .c-red { color: #ff3b3b; }
+.lcd .c-text { color: #d6f6ff; }
+
+/* COPS+ROBBERS screen (src/app_flock.cpp). Positions mirror the FL_* constants there. */
+.lcd .cops { position: absolute; inset: 0; background: #07050f; }
+.lcd .cops .chead { position: absolute; left: 5px; top: 4px; width: 245px; font-size: 20px; line-height: 1.22; white-space: nowrap; overflow: hidden; }
+.lcd .cops .crow { position: absolute; left: 5px; width: 237px; height: 25px; border: 1px solid rgba(143,127,199,.3); display: flex; align-items: center; padding-left: 8px; font-size: 14px; color: #8f7fc7; white-space: nowrap; overflow: hidden; }
+.lcd .cops .crow span.t { display: block; width: 215px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lcd .cops .crow i.rb { position: absolute; left: -1px; top: -1px; width: 3px; height: 25px; }
+.lcd .cops .crow.hi-cop { border-color: #ff3b3b; background: rgba(255,59,59,.3); color: #d6f6ff; }
+.lcd .cops .crow.hi-rob { border-color: #05ffa1; background: rgba(5,255,161,.3); color: #d6f6ff; }
+.lcd .cops .chint { position: absolute; left: 5px; bottom: 5px; font-size: 12px; color: #8f7fc7; white-space: nowrap; }
+.lcd .cops .cpanel { position: absolute; left: 254px; top: 0; width: 226px; height: 222px; background: #120b22; padding: 10px; }
+.lcd .cops .cstatus { position: absolute; left: 10px; top: 10px; font-size: 20px; line-height: 1.2; }
+.lcd .cops .ccounts { position: absolute; left: 10px; top: 42px; width: 206px; font-size: 14px; line-height: 16px; white-space: nowrap; overflow: hidden; }
+.lcd .cops .cstrong { position: absolute; left: 10px; top: 128px; width: 206px; font-size: 14px; line-height: 16px; white-space: nowrap; overflow: hidden; }
+
+/* Detection pop-up (src/detect_alert.cpp), drawn over any screen like lv_layer_top(). */
+.lcd .crpop { position: absolute; background: #120b22; border-style: solid; overflow: hidden; color: #d6f6ff; z-index: 10; }
+.lcd .crpop.high { left: 30px; top: 21px; width: 420px; height: 180px; border-width: 3px; animation: crSlideHigh .3s cubic-bezier(.2,1.4,.5,1) both; }
+.lcd .crpop.low { left: 90px; top: 8px; width: 300px; height: 104px; border-width: 2px; border-color: #fcee0a; animation: crSlideLow .2s ease-out both; }
+@keyframes crSlideHigh { from { transform: translateY(-201px); } to { transform: translateY(0); } }
+@keyframes crSlideLow { from { transform: translateY(-112px); } to { transform: translateY(0); } }
+.lcd .crpop .lbar { position: absolute; top: 0; height: 14px; width: 50%; }
+.lcd .crpop .ptitle { position: absolute; left: 14px; white-space: nowrap; }
+.lcd .crpop.high .ptitle { top: 20px; font-size: 28px; line-height: 34px; }
+.lcd .crpop.low .ptitle { top: 6px; font-size: 20px; line-height: 24px; color: #fcee0a; }
+.lcd .crpop .psub { position: absolute; left: 14px; font-size: 14px; color: #8f7fc7; white-space: nowrap; }
+.lcd .crpop.high .psub { top: 56px; }
+.lcd .crpop.low .psub { top: 32px; }
+.lcd .crpop .pbody { position: absolute; left: 14px; right: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lcd .crpop.high .pbody { top: 80px; font-size: 16px; line-height: 20px; }
+.lcd .crpop.low .pbody { top: 50px; font-size: 14px; line-height: 17px; }
+.lcd .crpop .pfoot { position: absolute; left: 14px; bottom: 6px; font-size: 12px; color: #8f7fc7; }
 
 .keys { display: flex; gap: 10px; align-items: center; width: 100%; max-width: 480px; }
 .key {
@@ -151,7 +185,7 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
               <div class="mrow sel" style="top:40px">1&nbsp; WI-FI</div>
               <div class="mrow" style="top:74px">2&nbsp; BLE &amp; MESH</div>
               <div class="mrow" style="top:108px">3&nbsp; RADIO &amp; NFC</div>
-              <div class="mrow empty" style="top:142px">EMPTY SLOT</div>
+              <div class="mrow" id="copsRow" style="top:142px">4&nbsp; COPS+ROBBERS</div>
               <div class="mrow empty" style="top:176px">EMPTY SLOT</div>
               <i class="bar" style="left:249px;top:0;width:3px;height:222px;background:rgba(255,42,109,.3)"></i>
               <i class="bar" style="left:250px;top:0;width:1px;height:222px;background:#ff2a6d"></i>
@@ -165,6 +199,23 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
                 <div class="mhint">WHEEL SELECT&nbsp;&nbsp; PRESS OPEN</div>
               </div>
             </div>
+            <div class="cops" id="cops" hidden>
+              <img class="bgleft" src="bg_left.png" alt="">
+              <div class="chead" id="cHead"></div>
+              <i class="bar" style="left:5px;top:31px;width:120px;height:2px;background:#00f0ff"></i>
+              <i class="bar" style="left:125px;top:31px;width:120px;height:1px;background:rgba(255,42,109,.5)"></i>
+              <div id="cRows"></div>
+              <div class="chint">G/S RUN&nbsp; E NEW FILE&nbsp; M SOUND</div>
+              <i class="bar" style="left:249px;top:0;width:3px;height:222px;background:rgba(255,42,109,.3)"></i>
+              <i class="bar" style="left:250px;top:0;width:1px;height:222px;background:#ff2a6d"></i>
+              <i class="bar" style="left:250px;top:0;width:1px;height:24px;background:#00f0ff"></i>
+              <div class="cpanel">
+                <div class="cstatus" id="cStatus"></div>
+                <div class="ccounts" id="cCounts"></div>
+                <div class="cstrong" id="cStrong"></div>
+              </div>
+            </div>
+            <div class="crpop" id="crpop" hidden></div>
           </div>
         </div>
       </div>
@@ -204,7 +255,21 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
       <button class="opt" type="button" id="burst">Add 10 networks</button>
       <button class="opt" type="button" id="reset">Reset session</button>
     </div>
-    <p class="note">The sim opens on the main menu, showing the real device's 3 top-level categories (WI-FI, BLE &amp; MESH, RADIO &amp; NFC). Enter, 1 or a click jumps straight to the Wardrive screen (skipping the WI-FI category's own app list, which isn't mocked here); Backspace returns to this menu. Only Wardrive's screen is mocked — the other 8 apps render on the real device only. Keyboard: G starts and S stops the wardrive (Space toggles), M cycles the mesh mode (all, Meshtastic, MeshCore, off). Scroll over the screen to zoom the map, click it to reset. Colors are the firmware's cyberpunk palette; the device only has Montserrat, so type is unchanged. The map drifts while logging with a fix, to show the dot staying centered as the map scrolls.</p>
+    <div>
+      <h2>Cops and Robbers</h2>
+      <div class="row">
+        <button class="opt" type="button" id="copsOpen">Open screen</button>
+        <button class="opt" type="button" id="copsSound" aria-pressed="true">Sound</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="opt" type="button" data-pop="cop-high">Flock high</button>
+        <button class="opt" type="button" data-pop="cop-low">Flock low</button>
+        <button class="opt" type="button" data-pop="rob-high">Skimmer high</button>
+        <button class="opt" type="button" data-pop="rob-low">Skimmer low</button>
+      </div>
+      <p class="note" style="margin-top:8px">Menu key 4 (or <code>#cops</code> in the URL; <code>#cops&amp;pop=cop-high</code> also fires a pop-up) opens the COPS+ROBBERS screen; Backspace returns. The pop-up buttons work on any screen, like the device's top layer; any key dismisses it without reaching the screen underneath. Keys 5-8 on the Cops screen fire the same four pop-ups. Sound plays through WebAudio after your first click on the page (browser rule).</p>
+    </div>
+    <p class="note">The sim opens on the main menu, showing the real device's 3 top-level categories (WI-FI, BLE &amp; MESH, RADIO &amp; NFC). Enter, 1 or a click jumps straight to the Wardrive screen (skipping the WI-FI category's own app list, which isn't mocked here); Backspace returns to this menu. Only Wardrive and COPS+ROBBERS (menu key 4) are mocked — the other apps render on the real device only. Keyboard: G starts and S stops the wardrive (Space toggles), M cycles the mesh mode (all, Meshtastic, MeshCore, off). Scroll over the screen to zoom the map, click it to reset. Colors are the firmware's cyberpunk palette; the device only has Montserrat, so type is unchanged. The map drifts while logging with a fix, to show the dot staying centered as the map scrolls.</p>
   </aside>
 </main>
 
@@ -406,23 +471,169 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
   // Scroll wheel over the screen zooms (up = in), a click resets to zoom 15, like the Pager's wheel.
   box.addEventListener("wheel", function (e) {
     e.preventDefault();
+    if (!copsEl.hidden) { cops.top += e.deltaY > 0 ? 1 : -1; renderCops(); return; }
     if (!menuEl.hidden) return;   // one app: nothing to scroll to yet
     state.zoom = Math.max(12, Math.min(15, state.zoom + (e.deltaY < 0 ? 1 : -1)));
     render(); drawMap();
   }, { passive: false });
   box.addEventListener("click", function () {
+    if (popActive()) { popDismiss(); return; }
+    if (!copsEl.hidden) return;
     if (!menuEl.hidden) { openApp(); return; }
     state.zoom = 15; render(); drawMap();
   });
   document.getElementById("meshKey").addEventListener("click", cycleMesh);
   document.addEventListener("keydown", function (e) {
     if (/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName)) return;
-    if (!menuEl.hidden) { if (e.key === "Enter" || e.key === "1") openApp(); return; }
+    // Like the firmware: while the pop-up is up, the first key only dismisses it.
+    if (popActive()) { e.preventDefault(); popDismiss(); return; }
+    if (!copsEl.hidden) { copsKey(e); return; }
+    if (!menuEl.hidden) { if (e.key === "Enter" || e.key === "1") openApp(); else if (e.key === "4") openCops(); return; }
     if (e.key === "Backspace") { e.preventDefault(); openMenu(); return; }
     if (e.code === "Space") { e.preventDefault(); toggle(); }
     else if (e.key === "m" || e.key === "M") cycleMesh();
     else if ((e.key === "g" || e.key === "G") && !state.logging) toggle();
     else if ((e.key === "s" || e.key === "S") && state.logging) toggle();
+  });
+
+  // ---------- COPS+ROBBERS (mirrors src/app_flock.cpp and src/detect_alert.cpp) ----------
+  var copsEl = document.getElementById("cops");
+  var popEl = document.getElementById("crpop");
+  var C = { red: "#ff3b3b", cyan: "#00f0ff", green: "#05ffa1", yel: "#fcee0a", dim: "#8f7fc7", text: "#d6f6ff", mag: "#ff2a6d" };
+  // Sample session: newest first. kind: cop (Flock) or rob (skimmer); radio wifi/ble.
+  var cops = {
+    running: true, sound: true, top: 0, scans: 34, rows: 9,
+    hits: [
+      { kind: "cop", radio: "wifi", score: 90, rssi: -61, name: "Flock-A1B2C3", mac: "B4:1E:52:3A:91:0C", why: "OUI+SSID" },
+      { kind: "rob", radio: "ble",  score: 40, rssi: -83, name: "HM-10",        mac: "7C:01:0A:55:E2:19", why: "NAME" },
+      { kind: "cop", radio: "wifi", score: 40, rssi: -78, name: "ESP_3F21A0",   mac: "3C:71:BF:3F:21:A0", why: "OUI" },
+      { kind: "cop", radio: "ble",  score: 40, rssi: -74, name: "Penguin-0042", mac: "D2:4C:88:10:7E:01", why: "BLE NAME" },
+      { kind: "cop", radio: "wifi", score: 90, rssi: -70, name: "Flock-77D0E4", mac: "E4:AA:EA:77:D0:E4", why: "OUI+SSID" },
+      { kind: "cop", radio: "wifi", score: 50, rssi: -88, name: "flocknet",     mac: "AA:12:9C:00:4B:31", why: "SSID" },
+      { kind: "rob", radio: "ble",  score: 40, rssi: -90, name: "JDY-08",       mac: "41:9A:02:6C:D3:88", why: "NAME" }
+    ]
+  };
+  var SAMPLE_POPS = {
+    "cop-high": { kind: "cop", radio: "wifi", score: 90, rssi: -58, name: "Flock-A1B2C3", mac: "B4:1E:52:3A:91:0C", why: "OUI+SSID" },
+    "cop-low":  { kind: "cop", radio: "wifi", score: 40, rssi: -79, name: "ESP_3F21A0",   mac: "3C:71:BF:3F:21:A0", why: "OUI" },
+    "rob-high": { kind: "rob", radio: "ble",  score: 90, rssi: -66, name: "HM-10",        mac: "00:06:66:4E:12:9B", why: "NAME+MAC" },
+    "rob-low":  { kind: "rob", radio: "ble",  score: 40, rssi: -84, name: "HM-10",        mac: "7C:01:0A:55:E2:19", why: "NAME" }
+  };
+  function sp(col, t) { return '<span style="color:' + col + '">' + t + "</span>"; }
+  function hi(h) { return h.score >= 70; }
+  function confCol(h) { return !hi(h) ? C.yel : h.kind === "rob" ? C.green : C.red; }
+  function openCops() { menuEl.hidden = true; copsEl.hidden = false; state.logging = false; cops.running = true; renderCops(); render(); }
+  function closeCops() { copsEl.hidden = true; openMenu(); }
+  function copsKey(e) {
+    var k = e.key;
+    if (k === "Backspace") { e.preventDefault(); closeCops(); }
+    else if (k === "g" || k === "G") cops.running = true;
+    else if (k === "s" || k === "S") cops.running = false;
+    else if (e.code === "Space") { e.preventDefault(); cops.running = !cops.running; }
+    else if (k === "m" || k === "M") { cops.sound = !cops.sound; syncSoundBtn(); }
+    else if (k >= "5" && k <= "8") popShow(SAMPLE_POPS[["cop-high", "cop-low", "rob-high", "rob-low"][k - 5]]);
+    renderCops();
+  }
+  function renderCops() {
+    var h = cops.hits, ROWS = 6;
+    cops.top = Math.max(0, Math.min(cops.top, Math.max(0, h.length - ROWS)));
+    document.getElementById("cHead").innerHTML = sp(cops.running ? C.cyan : C.mag, cops.running ? "SCANNING" : "STOPPED") + "&nbsp; " +
+      (state.gps === "fix" ? sp(C.green, "FIX") : sp(C.mag, "NO FIX")) + (cops.sound ? "" : "&nbsp; " + sp(C.yel, "MUTE"));
+    var rows = "";
+    for (var r = 0; r < ROWS; r++) {
+      var x = h[cops.top + r], top = 38 + r * 27;
+      if (!x) { rows += '<div class="crow" style="top:' + top + 'px;border-color:transparent"></div>'; continue; }
+      var cls = hi(x) ? (x.kind === "rob" ? " hi-rob" : " hi-cop") : "";
+      var tag = x.kind === "rob" ? sp(C.green, "SK") : sp(C.cyan, x.radio === "ble" ? "BT" : "WF");
+      rows += '<div class="crow' + cls + '" style="top:' + top + 'px"><i class="rb" style="background:' + confCol(x) + ";opacity:" + (hi(x) ? 1 : .5) + '"></i>' +
+        '<span class="t">' + sp(confCol(x), hi(x) ? "HI" : "LO") + " " + tag + " " + x.rssi + " " + esc(x.name || x.mac) + "</span></div>";
+    }
+    document.getElementById("cRows").innerHTML = rows;
+    var n = function (kind, high) { return h.filter(function (x) { return x.kind === kind && hi(x) === high; }).length; };
+    var copHi = n("cop", true), robHi = n("rob", true);
+    document.getElementById("cStatus").innerHTML = copHi ? sp(C.red, "COPS NEARBY") : robHi ? sp(C.green, "ROBBER NEARBY") : h.length ? sp(C.yel, "LOW SIGNALS") : sp(C.cyan, "ALL CLEAR");
+    document.getElementById("cCounts").innerHTML = [
+      sp(C.red, "COPS") + "&nbsp; " + sp(C.dim, "HI") + " " + copHi + "&nbsp; " + sp(C.dim, "LO") + " " + n("cop", false),
+      sp(C.green, "ROBBERS") + "&nbsp; " + sp(C.dim, "HI") + " " + robHi + "&nbsp; " + sp(C.dim, "LO") + " " + n("rob", false),
+      sp(C.dim, "SCANS") + " " + cops.scans + "&nbsp; " + sp(C.dim, "ROWS") + " " + cops.rows,
+      sp(C.dim, "GPS") + " " + (state.gps === "fix" ? sp(C.green, "FIX") : sp(C.mag, "NO FIX")) + "&nbsp; " + sp(C.dim, "LOG") + " " + (state.sd ? sp(C.green, "OPEN") : sp(C.red, "NO SD")),
+      sp(C.dim, state.sd ? "cops-20261216-010203.csv" : "")
+    ].join("<br>");
+    var best = h.slice().sort(function (a, b) { return b.rssi - a.rssi; })[0];
+    document.getElementById("cStrong").innerHTML = best ? [
+      sp(C.dim, "STRONGEST NOW"),
+      sp(confCol(best), (best.kind === "rob" ? "SKIMMER " : "FLOCK ") + (hi(best) ? "HI " : "LO ") + best.score) + "&nbsp; " + best.rssi + " dB&nbsp; " + best.radio.toUpperCase(),
+      esc(best.name || "(no name)"),
+      sp(C.dim, best.mac)
+    ].join("<br>") : sp(C.dim, "STRONGEST NOW") + "<br>nothing in the last minute";
+  }
+  setInterval(function () { if (cops.running && !copsEl.hidden) { cops.scans++; renderCops(); } }, 3800);
+
+  // Pop-up: siren light bar + border flash on high, calm slide-in on low. Timings mirror detect_alert.cpp.
+  var POP = { highMs: 6000, lowMs: 3000, flashMs: 200 };
+  var popTimer = 0, flashTimer = 0, popQueue = [];
+  function popActive() { return !popEl.hidden; }
+  function popShow(p) {
+    if (popActive()) {   // never stack: a high replaces a showing low, anything else queues (4 max)
+      if (hi(p) && !popEl.classList.contains("high")) { popClose(); }
+      else { popQueue.push(p); if (popQueue.length > 4) popQueue.shift(); return; }
+    }
+    var high = hi(p), rob = p.kind === "rob";
+    var a = rob ? C.green : C.red, b = rob ? C.yel : C.cyan;
+    var title = rob ? "CARD SKIMMER?" : high ? "FLOCK CAMERA" : "FLOCK CAMERA?";
+    var line2 = p.radio.toUpperCase() + "&nbsp; " + p.rssi + " dB&nbsp; " + sp(C.dim, "MATCH") + " " + p.why;
+    popEl.className = "crpop " + (high ? "high" : "low");
+    if (high) {
+      popEl.innerHTML = '<i class="lbar" id="lbA" style="left:0"></i><i class="lbar" id="lbB" style="left:50%"></i>' +
+        '<div class="ptitle" style="color:' + a + '">' + title + "</div>" +
+        '<div class="psub">HIGH CONFIDENCE&nbsp; SCORE ' + p.score + "</div>" +
+        '<div class="pbody">' + esc(p.name || p.mac) + "<br>" + line2 + "<br>" + sp(C.dim, p.mac) + "</div>" +
+        '<div class="pfoot">ANY KEY TO DISMISS</div>';
+      var on = false;
+      var flip = function () {
+        on = !on;
+        document.getElementById("lbA").style.background = on ? a : b;
+        document.getElementById("lbB").style.background = on ? b : a;
+        popEl.style.borderColor = on ? a : b;
+      };
+      flip(); flashTimer = setInterval(flip, POP.flashMs);
+    } else {
+      popEl.style.borderColor = "";
+      popEl.innerHTML = '<div class="ptitle">' + title + "</div>" +
+        '<div class="psub">LOW CONFIDENCE&nbsp; SCORE ' + p.score + "</div>" +
+        '<div class="pbody">' + esc(p.name || p.mac) + "<br>" + line2 + "</div>";
+    }
+    popEl.hidden = false;
+    popSound(p);
+    popTimer = setTimeout(popDismiss, high ? POP.highMs : POP.lowMs);
+  }
+  function popClose() { clearTimeout(popTimer); clearInterval(flashTimer); popEl.hidden = true; popEl.innerHTML = ""; }
+  function popDismiss() { popClose(); if (popQueue.length) setTimeout(function () { popShow(popQueue.shift()); }, 150); }
+
+  // WebAudio approximations of the device sounds: cop siren = two alternating tones, robber = falling
+  // "cash register" double chirp, low = one short blip.
+  var actx = null;
+  function tone(f, t0, dur, type) {
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || "square"; o.frequency.value = f;
+    g.gain.setValueAtTime(0.06, actx.currentTime + t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + t0 + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(actx.currentTime + t0); o.stop(actx.currentTime + t0 + dur + 0.02);
+  }
+  function popSound(p) {
+    if (!cops.sound) return;
+    try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); } catch (err) { return; }
+    if (!hi(p)) { tone(p.kind === "rob" ? 1320 : 880, 0, 0.06); return; }
+    if (p.kind === "rob") { tone(1568, 0, 0.08); tone(1175, 0.1, 0.08); tone(1568, 0.25, 0.08); tone(1175, 0.35, 0.08); }
+    else { for (var i = 0; i < 4; i++) tone(i % 2 ? 650 : 960, i * 0.15, 0.14); }
+  }
+  function syncSoundBtn() { document.getElementById("copsSound").setAttribute("aria-pressed", String(cops.sound)); renderCops(); }
+  document.getElementById("copsSound").addEventListener("click", function () { cops.sound = !cops.sound; syncSoundBtn(); });
+  document.getElementById("copsOpen").addEventListener("click", openCops);
+  document.getElementById("copsRow").addEventListener("click", function (e) { e.stopPropagation(); if (!popActive()) openCops(); });
+  [].forEach.call(document.querySelectorAll("[data-pop]"), function (b) {
+    b.addEventListener("click", function () { popShow(SAMPLE_POPS[b.getAttribute("data-pop")]); });
   });
 
   function group(attr, apply) {
@@ -446,7 +657,12 @@ label.f input[type=range] { width: 100%; accent-color: var(--accent); }
   });
 
   for (var i = 0; i < 60; i++) { var a = { x: camX + (Math.random() - .5) * 220, y: camY + (Math.random() - .5) * 220 }; a.c = ["#05ffa1", "#fcee0a", "#ff2a6d"][Math.floor(Math.random() * 3)]; aps.push(a); }
-  var ready = function () { fit(); render(); drawMap(); };
+  var ready = function () { fit(); render(); drawMap(); renderCops(); };
+  // URL hash: #cops opens the COPS+ROBBERS screen; #cops&pop=cop-high (or cop-low, rob-high, rob-low)
+  // also fires that pop-up, e.g. pager-sim.html#cops&pop=rob-high
+  if (/^#cops\b/.test(location.hash)) openCops();
+  var popHash = /pop=(cop-high|cop-low|rob-high|rob-low)/.exec(location.hash);
+  if (popHash) popShow(SAMPLE_POPS[popHash[1]]);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(ready);
   ready();
 })();
