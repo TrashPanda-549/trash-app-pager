@@ -20,6 +20,7 @@
 #include "../src/karma_parse.h"
 #include "../src/rsn_parse.h"
 #include "../src/detect_signatures.h"   // .cpp is compiled alongside by run.sh
+#include "../src/survsig.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -696,12 +697,34 @@ static void testPmf()
 }
 
 // Cops and Robbers signatures (src/detect_signatures.*, copied from the cops-and-robbers repo).
+// The k-th SIG_OUIS entry carrying a use bit, as "AA:BB:CC:01:02:03"; nullptr past the end.
+static const char *sigOuiMac(unsigned use, size_t k, char *buf, size_t n)
+{
+    for (size_t i = 0; i < SIG_OUI_COUNT; i++) {
+        if (!(SIG_OUIS[i].use & use)) continue;
+        if (k-- == 0) {
+            snprintf(buf, n, "%02X:%02X:%02X:01:02:03", SIG_OUIS[i].b[0], SIG_OUIS[i].b[1], SIG_OUIS[i].b[2]);
+            return buf;
+        }
+    }
+    return nullptr;
+}
+
+// The k-th SKIMMER_NAME_SIGS name carrying a use bit; nullptr past the end.
+static const char *sigName(unsigned use, size_t k)
+{
+    for (size_t i = 0; i < SKIMMER_NAME_SIG_COUNT; i++)
+        if ((SKIMMER_NAME_SIGS[i].use & use) && k-- == 0) return SKIMMER_NAME_SIGS[i].name;
+    return nullptr;
+}
+
 static void testFlock()
 {
     // OUI table: case-insensitive, needs the full "AA:BB:CC"
+    CHECK(sigOuiCount(SIG_FLOCK_COPS) == FLOCK_OUI_COUNT);
     for (size_t i = 0; i < FLOCK_OUI_COUNT; i++) {
-        char mac[32];
-        snprintf(mac, sizeof(mac), "%s:01:02:03", FLOCK_OUIS[i]);
+        char mac[32] = "";
+        CHECK(sigOuiMac(SIG_FLOCK_COPS, i, mac, sizeof(mac)) != nullptr);
         CHECK(flockOuiMatch(mac));
         for (char *p = mac; *p; p++) *p = (char)tolower((unsigned char)*p);
         CHECK(flockOuiMatch(mac));
@@ -750,17 +773,22 @@ static void testFlock()
     CHECK(FLOCK_OUI_COUNT == 18 && flockOuiMatch("E4:AA:EA:10:20:30") && flockOuiMatch("e4:aa:ea:10:20:30"));
 
     // Skimmers: name substrings (case-sensitive), MAC prefixes (case-insensitive), scores
+    CHECK(sigNameCount(SIG_SKIM_COPS) == SKIMMER_NAME_COUNT);
     for (size_t i = 0; i < SKIMMER_NAME_COUNT; i++) {
         char nm[48];
-        snprintf(nm, sizeof(nm), "x%sy", SKIMMER_NAMES[i]);
-        CHECK(skimmerNameMatch(SKIMMER_NAMES[i]) && skimmerNameMatch(nm));
-        CHECK(skimmerBleScore("AA:BB:CC:00:00:00", SKIMMER_NAMES[i]) == SKIMMER_SCORE_NAME);
+        const char *sn = sigName(SIG_SKIM_COPS, i);
+        CHECK(sn != nullptr);
+        if (!sn) continue;
+        snprintf(nm, sizeof(nm), "x%sy", sn);
+        CHECK(skimmerNameMatch(sn) && skimmerNameMatch(nm));
+        CHECK(skimmerBleScore("AA:BB:CC:00:00:00", sn) == SKIMMER_SCORE_NAME);
     }
     CHECK(!skimmerNameMatch("hc-05") && !skimmerNameMatch("HC-04") && !skimmerNameMatch("RNBT") &&
           !skimmerNameMatch("HM-1") && !skimmerNameMatch("JDY") && !skimmerNameMatch("") && !skimmerNameMatch(nullptr));
+    CHECK(sigOuiCount(SIG_SKIMMER_MAC) == SKIMMER_MAC_PREFIX_COUNT);
     for (size_t i = 0; i < SKIMMER_MAC_PREFIX_COUNT; i++) {
-        char mac[32];
-        snprintf(mac, sizeof(mac), "%s:01:02:03", SKIMMER_MAC_PREFIXES[i]);
+        char mac[32] = "";
+        CHECK(sigOuiMac(SIG_SKIMMER_MAC, i, mac, sizeof(mac)) != nullptr);
         CHECK(skimmerMacMatch(mac) && skimmerBleScore(mac, "Phone") == SKIMMER_SCORE_MAC);
         for (char *p = mac; *p; p++) *p = (char)tolower((unsigned char)*p);
         CHECK(skimmerMacMatch(mac));
@@ -772,6 +800,180 @@ static void testFlock()
     CHECK(!strcmp(detectConfidence(skimmerBleScore("98:D3:31:01:02:03", "JDY-31")), "high"));
     detectCsvRow(b, sizeof(b), "t", "00:06:66:01:02:03", "HC-05", -70, "ble", 90, "", "", "SKIMMER", "skimmer");
     CHECK(!strcmp(b, "t,00:06:66:01:02:03,HC-05,-70,ble,90,high,,,SKIMMER,skimmer\n"));
+}
+
+
+static void testSurv()
+{
+    const uint8_t axon[6]   = {0x00,0x25,0xDF,0x12,0x34,0x56};
+    const uint8_t cradle[6] = {0x00,0x30,0x44,0x01,0x02,0x03};
+    const uint8_t cradle2[6]= {0x00,0xE0,0x1C,0x01,0x02,0x03};
+    const uint8_t flock[6]  = {0xB4,0x1E,0x52,0x01,0x02,0x03};
+    const uint8_t chip[6]   = {0x3C,0x71,0xBF,0x01,0x02,0x03};   // on the shared field-research list
+    const uint8_t other[6]  = {0x12,0x34,0x56,0x78,0x9A,0xBC};
+    SurvHit h;
+
+    // --- BLE ---
+    h = survClassifyBle(axon, "", 0);
+    CHECK(h.cat == SV_AXON && h.conf == SC_HIGH);
+    h = survClassifyBle(flock, "", 0);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_HIGH);
+    h = survClassifyBle(other, "Penguin-0123456789", 0);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_HIGH);
+    h = survClassifyBle(other, "penguin-0123456789", 0);          // case-insensitive
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_HIGH);
+    h = survClassifyBle(other, "FS Ext Battery", 0);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_HIGH);
+    h = survClassifyBle(other, "", SURV_BLE_COMPANY_FLOCK);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_MED);
+    h = survClassifyBle(other, "0123456789", 0);                  // bare serial: weak by itself
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_LOW);
+    CHECK(survClassifyBle(other, "Penguin-012345678", 0).cat == SV_NONE);    // nine digits
+    CHECK(survClassifyBle(other, "Penguin-01234567890", 0).cat == SV_NONE);  // eleven digits
+    CHECK(survClassifyBle(other, "012345678", 0).cat == SV_NONE);
+    CHECK(survClassifyBle(other, "01234567890", 0).cat == SV_NONE);
+
+    // skimmer module names are a low-confidence hint, matched whole
+    h = survClassifyBle(other, "HC-08", 0);
+    CHECK(h.cat == SV_SKIMMER && h.conf == SC_LOW);
+    CHECK(survClassifyBle(other, "hc-05", 0).cat == SV_SKIMMER);
+    CHECK(survClassifyBle(other, "HMSoft", 0).cat == SV_SKIMMER);
+    CHECK(survClassifyBle(other, "MLT-BT05", 0).cat == SV_SKIMMER);
+    CHECK(survClassifyBle(other, "JDY-08", 0).cat == SV_SKIMMER);
+    CHECK(survClassifyBle(other, "HC-0", 0).cat == SV_NONE);
+    CHECK(survClassifyBle(other, "ARCHC-08", 0).cat == SV_NONE);
+    CHECK(survClassifyBle(other, "BT05 Speaker", 0).cat == SV_NONE);
+
+    // ordinary devices do not match; an Apple company ID is not Flock's
+    CHECK(survClassifyBle(other, "", 0).cat == SV_NONE);
+    CHECK(survClassifyBle(other, "Bose QC45", 0x004C).cat == SV_NONE);
+    CHECK(survClassifyBle(other, "Maxon", 0).cat == SV_NONE);
+    // the Axon prefix wins over a skimmer-style name on the same device
+    CHECK(survClassifyBle(axon, "HC-05", 0).cat == SV_AXON);
+
+    // --- Wi-Fi ---
+    h = survClassifyWifi(cradle, "IBR900-a1b", SURV_SUB_BEACON);
+    CHECK(h.cat == SV_CRADLE && h.conf == SC_HIGH);
+    h = survClassifyWifi(cradle2, "", SURV_SUB_PROBE_RESP);       // hidden SSID still matches by prefix
+    CHECK(h.cat == SV_CRADLE && h.conf == SC_HIGH);
+    CHECK(survClassifyWifi(cradle, "", SURV_SUB_PROBE_REQ).cat == SV_NONE);   // a client, not the router
+    h = survClassifyWifi(other, "IBR900-a1b", SURV_SUB_BEACON);   // default-style SSID on another prefix
+    CHECK(h.cat == SV_CRADLE && h.conf == SC_MED);
+    CHECK(survClassifyWifi(other, "R1900-3FE", SURV_SUB_BEACON).cat == SV_CRADLE);
+    CHECK(survClassifyWifi(other, "IBR600C-0af", SURV_SUB_BEACON).cat == SV_CRADLE);
+    CHECK(survClassifyWifi(other, "IBR900-a1bc", SURV_SUB_BEACON).cat == SV_NONE);   // four hex
+    CHECK(survClassifyWifi(other, "IBR900-xyz", SURV_SUB_BEACON).cat == SV_NONE);    // not hex
+    CHECK(survClassifyWifi(other, "IBR90-a1b", SURV_SUB_BEACON).cat == SV_NONE);     // too few digits
+    CHECK(survClassifyWifi(other, "Room2-abc", SURV_SUB_BEACON).cat == SV_NONE);
+    CHECK(survClassifyWifi(other, "E-abc", SURV_SUB_BEACON).cat == SV_NONE);
+
+    h = survClassifyWifi(axon, "", SURV_SUB_PROBE_REQ);
+    CHECK(h.cat == SV_AXON && h.conf == SC_HIGH);
+    h = survClassifyWifi(flock, "", SURV_SUB_PROBE_REQ);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_HIGH);
+    h = survClassifyWifi(other, "Flock-A1B2C3", SURV_SUB_BEACON);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_HIGH);
+    h = survClassifyWifi(other, "Flockhart Guest", SURV_SUB_BEACON);   // only starts with the word
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_MED);
+    CHECK(survClassifyWifi(other, "The Flock", SURV_SUB_BEACON).cat == SV_NONE);
+    // an SSID a client is asking for says nothing about the client
+    CHECK(survClassifyWifi(other, "Flock-A1B2C3", SURV_SUB_PROBE_REQ).cat == SV_NONE);
+
+    // shared chip prefix: only a wildcard probe counts, and only weakly
+    h = survClassifyWifi(chip, "", SURV_SUB_PROBE_REQ);
+    CHECK(h.cat == SV_FLOCK && h.conf == SC_LOW);
+    CHECK(survClassifyWifi(chip, "HomeNet", SURV_SUB_PROBE_REQ).cat == SV_NONE);
+    CHECK(survClassifyWifi(chip, "ESP_0A1B2C", SURV_SUB_BEACON).cat == SV_NONE);
+    CHECK(survClassifyWifi(chip, "", SURV_SUB_BEACON).cat == SV_NONE);
+    CHECK(survClassifyWifi(other, "", SURV_SUB_PROBE_REQ).cat == SV_NONE);
+    CHECK(survClassifyWifi(other, "HomeNet", SURV_SUB_BEACON).cat == SV_NONE);
+
+    // steady prober: enough probes, over long enough, close enough together
+    CHECK(!survSteadyProber(9, 60000));
+    CHECK(!survSteadyProber(10, 19999));
+    CHECK(survSteadyProber(10, 20000));
+    CHECK(survSteadyProber(10, 50000));
+    CHECK(!survSteadyProber(10, 60000));     // one every 6 s is a device that woke up now and then
+    CHECK(survSteadyProber(100, 60000));
+    CHECK(!survSteadyProber(0, 0));
+
+    // --- frame parser ---
+    uint8_t f[80];
+    SurvFrame fr;
+    memset(f, 0, sizeof(f));
+    f[0] = 0x80;                                   // beacon
+    memcpy(f + 10, cradle, 6);
+    f[36] = 0; f[37] = 10; memcpy(f + 38, "IBR900-a1b", 10);
+    CHECK(survMgmtParse(f, 48, fr));
+    CHECK(fr.subtype == SURV_SUB_BEACON && memcmp(fr.mac, cradle, 6) == 0 && !strcmp(fr.ssid, "IBR900-a1b"));
+    CHECK(survClassifyWifi(fr.mac, fr.ssid, fr.subtype).cat == SV_CRADLE);
+
+    f[0] = 0x50;                                   // probe response, same layout
+    CHECK(survMgmtParse(f, 48, fr) && fr.subtype == SURV_SUB_PROBE_RESP && !strcmp(fr.ssid, "IBR900-a1b"));
+
+    CHECK(survMgmtParse(f, 47, fr) && fr.ssid[0] == 0);   // SSID runs past the frame: MAC kept, SSID dropped
+    CHECK(survMgmtParse(f, 24, fr) && fr.ssid[0] == 0);   // header only
+    CHECK(!survMgmtParse(f, 23, fr));                     // too short
+
+    memset(f, 0, sizeof(f));
+    f[0] = 0x40;                                   // probe request: SSID element right after the header
+    memcpy(f + 10, chip, 6);
+    f[24] = 0; f[25] = 0;
+    CHECK(survMgmtParse(f, 26, fr) && fr.subtype == SURV_SUB_PROBE_REQ && fr.ssid[0] == 0);
+    CHECK(survClassifyWifi(fr.mac, fr.ssid, fr.subtype).cat == SV_FLOCK);
+    f[25] = 4; memcpy(f + 26, "Home", 4);
+    CHECK(survMgmtParse(f, 30, fr) && !strcmp(fr.ssid, "Home"));
+
+    f[25] = 33;                                    // over-long SSID element
+    CHECK(survMgmtParse(f, 70, fr) && fr.ssid[0] == 0);
+    f[25] = 4; f[27] = 0x01;                       // control byte inside the SSID
+    CHECK(survMgmtParse(f, 30, fr) && fr.ssid[0] == 0);
+    f[25] = 32; memset(f + 26, 'A', 32);           // a full 32-byte SSID fits with its terminator
+    CHECK(survMgmtParse(f, 58, fr) && strlen(fr.ssid) == 32);
+
+    f[0] = 0xC0; CHECK(!survMgmtParse(f, 30, fr));   // deauth: a management frame we do not read
+    f[0] = 0x08; CHECK(!survMgmtParse(f, 30, fr));   // data frame
+}
+
+
+// The tables COPS+ROBBERS and Surv Scan share (detect_signatures.cpp): every entry from both
+// branches is present, each with the right users, and nothing is listed twice.
+static void testSharedSignatures()
+{
+    CHECK(sigOuiCount(SIG_FLOCK_VENDOR) == 1);
+    CHECK(sigOuiCount(SIG_FLOCK_COPS) == 18);
+    CHECK(sigOuiCount(SIG_FLOCK_FIELD) == 33);
+    CHECK(sigOuiCount(SIG_AXON) == 1 && sigOuiCount(SIG_CRADLE) == 2 && sigOuiCount(SIG_SKIMMER_MAC) == 2);
+    CHECK(sigOuiCount(SIG_FLOCK_COPS | SIG_FLOCK_FIELD) == 40);   // 18 + 33 - 11 on both lists
+    CHECK(SIG_OUI_COUNT == 45);
+    for (size_t i = 0; i < SIG_OUI_COUNT; i++) {
+        CHECK(SIG_OUIS[i].use != 0);
+        for (size_t j = i + 1; j < SIG_OUI_COUNT; j++)
+            CHECK(memcmp(SIG_OUIS[i].b, SIG_OUIS[j].b, 3) != 0);
+    }
+    CHECK(sigNameCount(SIG_SKIM_COPS) == 8);
+    CHECK(sigNameCount(SIG_SKIM_SURV_EXACT | SIG_SKIM_SURV_PREFIX) == 15);
+    CHECK(SKIMMER_NAME_SIG_COUNT == 18);
+    for (size_t i = 0; i < SKIMMER_NAME_SIG_COUNT; i++) {
+        CHECK(SKIMMER_NAME_SIGS[i].use != 0);
+        for (size_t j = i + 1; j < SKIMMER_NAME_SIG_COUNT; j++)
+            CHECK(strcmp(SKIMMER_NAME_SIGS[i].name, SKIMMER_NAME_SIGS[j].name) != 0);
+    }
+
+    // a prefix on both Flock lists serves both apps the way each did before
+    const uint8_t both[6]  = {0x3C, 0x71, 0xBF, 0x01, 0x02, 0x03};
+    const uint8_t cops[6]  = {0x04, 0x0D, 0x84, 0x01, 0x02, 0x03};   // COPS+ROBBERS only
+    const uint8_t field[6] = {0xA4, 0xCF, 0x12, 0x01, 0x02, 0x03};   // Surv Scan only
+    CHECK(flockOuiMatch("3C:71:BF:01:02:03") && survClassifyWifi(both, "", SURV_SUB_PROBE_REQ).conf == SC_LOW);
+    CHECK(flockOuiMatch("04:0D:84:01:02:03") && survClassifyWifi(cops, "", SURV_SUB_PROBE_REQ).cat == SV_NONE);
+    CHECK(!flockOuiMatch("A4:CF:12:01:02:03") && survClassifyWifi(field, "", SURV_SUB_PROBE_REQ).cat == SV_FLOCK);
+    CHECK(sigOuiMatchStr("b4:1e:52:00:00:00", SIG_FLOCK_VENDOR) && !sigOuiMatchStr("B4-1E-52-00", SIG_FLOCK_VENDOR));
+    CHECK(!sigOuiMatchStr("G4:1E:52:00:00:00", SIG_FLOCK_COPS) && !sigOuiMatch(nullptr, SIG_FLOCK_COPS));
+
+    // skimmer names: each app keeps its own matching rule over the one list
+    CHECK(skimmerNameMatch("xHM-10y") && !survIsSkimmerModuleName("HM-10"));     // COPS+ROBBERS only
+    CHECK(!skimmerNameMatch("HMSoft") && survIsSkimmerModuleName("hmsoft"));     // Surv Scan only
+    CHECK(skimmerNameMatch("HC-05") && survIsSkimmerModuleName("hc-05 x"));      // both
 }
 
 
@@ -794,6 +996,8 @@ int main()
     testStaKarma();
     testPmf();
     testFlock();
+    testSurv();
+    testSharedSignatures();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

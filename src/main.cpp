@@ -70,10 +70,12 @@
 #include "app_audit.h"
 #include "app_flock.h"
 #include "detect_alert.h"
+#include "app_survscan.h"
 #include "deauthdet.h"   // deauthBegin()
 #include "probelog.h"    // probeBegin()
 #include "pcapsniff.h"   // pcapBegin()
 #include "rawcap.h"      // rawcapBegin()
+#include "survsniff.h"   // survSniffBegin()
 
 static uint32_t lastInputMs = 0;
 static bool     screenDimmed = false;
@@ -147,7 +149,7 @@ enum AppIdx {
     APP_WIFI_CHANS, APP_NFC_INSPECT, APP_NET_RECON, APP_PMKID_CAP, APP_MC_CHAT, APP_WD_CORE, APP_WD_UPLOAD, APP_SETTINGS, APP_HELP,
     APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_AP_STRESS, APP_BEACON_FLOOD,
     APP_EVIL_TWIN, APP_PCAP_SNIFF, APP_BEACON_ANOM, APP_BLE_TRACK, APP_DEAUTH_CAP, APP_PW_TEST,
-    APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_BLE_AUDIT, APP_FLOCK,
+    APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_BLE_AUDIT, APP_FLOCK, APP_SURV_SCAN,
     APP_IDX_COUNT   // keep last: the number of AppIdx values
 };
 
@@ -183,6 +185,7 @@ static const App APPS[] = {
     appPmf,
     appBleAudit,
     appFlock,
+    appSurvScan,
 };
 static const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 // Guard against the enum and the table drifting apart: every AppIdx needs its APPS[] entry, in order.
@@ -193,7 +196,7 @@ static_assert(APP_COUNT == APP_IDX_COUNT,
 static const int CAT_WIFI[]      = {APP_WARDRIVE, APP_WD_CORE, APP_WD_UPLOAD, APP_WIFI_CHANS, APP_NET_RECON};
 static const int CAT_BLE_MESH[]  = {APP_BLE_SCAN, APP_BLE_AUDIT, APP_FOX_HUNT, APP_MC_CHAT};
 static const int CAT_RADIO_NFC[] = {APP_SUBGHZ_VIEW, APP_NFC_INSPECT};
-static const int CAT_BLUE[]      = {APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_BEACON_ANOM, APP_BLE_TRACK, APP_PCAP_SNIFF, APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_ROGUE_AP, APP_FLOCK};
+static const int CAT_BLUE[]      = {APP_DEAUTH_DET, APP_PROBE_LOG, APP_NEW_DEV, APP_BEACON_ANOM, APP_BLE_TRACK, APP_SURV_SCAN, APP_PCAP_SNIFF, APP_STATION_LIST, APP_KARMA_DET, APP_AUDIT_REP, APP_PMF_CHECK, APP_ROGUE_AP, APP_FLOCK};
 static const int CAT_RED[]       = {APP_AP_STRESS, APP_DEAUTH_CAP, APP_PW_TEST, APP_BEACON_FLOOD, APP_EVIL_TWIN, APP_PMKID_CAP};
 static const int CAT_SETTINGS[]  = {APP_SETTINGS};
 static const int CAT_HELP[]      = {APP_HELP};
@@ -406,6 +409,7 @@ void setup()
     pfBuildUi();
     bauBuildUi();
     flockBuildUi();
+    svBuildUi();
     menuBuild(APPS, APP_COUNT, CATEGORIES, CATEGORY_COUNT);
 
     WiFi.mode(WIFI_STA);
@@ -420,6 +424,7 @@ void setup()
     probeBegin();
     pcapBegin();
     rawcapBegin();
+    survSniffBegin();
     mcnBegin();            // loads/creates the MeshCore node identity; doesn't touch the radio yet
     if (sdOk) settingsBackupNow();   // refresh the card's copy, including a MeshCore identity made just now
 

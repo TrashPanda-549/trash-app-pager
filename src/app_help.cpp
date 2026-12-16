@@ -55,6 +55,8 @@ static const HelpPage HELP_PAGES[] = {
      "GATT + pairing.\nWheel: scroll\nPress: connect (blocks)\nR: rescan\nShows services, chars\n(R/W/N/I) + ENC/AUTH/\nBOND. Back: disconnect.\nYour own gear."},
     {"COPS+ROBBERS",
      "Cops: Flock cameras.\nRobbers: BT skimmers.\nHI = 2 signals, LO = 1\nG/S run  E new file\nM: alert sound on/off\nAny key closes popup\nLogs /loot/cops/\nRX only."},
+    {"SURV SCAN",
+     "Axon/Flock/router/\nskimmer-module watch.\nAX FL CP SK = kind.\nRed HIGH, yellow MED,\ndim LOW confidence.\nPress: lock Wi-Fi ch\nL: hide LOW  C: clear\nSaves /loot/surv.csv"},
 };
 static const int HELP_COUNT = sizeof(HELP_PAGES) / sizeof(HELP_PAGES[0]);
 
